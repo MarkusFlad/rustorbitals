@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rustorbitals – electron densities and orbitals</title>
+<style>
+  body { margin: 0; background: #0b0e18; color: #d8dcea;
+         font: 15px/1.4 system-ui, sans-serif; display: flex;
+         flex-direction: column; align-items: center; padding: 16px; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0 0 12px; }
+  .picker { margin-bottom: 12px; }
+  .picker select { font-size: 16px; }
+  .progress { width: min(92vw, 480px); height: 4px; background: #1a2033;
+              border-radius: 2px; margin-top: 8px; overflow: hidden; }
+  .progress > div { height: 100%; width: 0; background: #6a7cc0; transition: width 0.1s; }
+  canvas { width: min(92vw, 480px); aspect-ratio: 1; border-radius: 8px;
+           touch-action: none; cursor: grab; background: #070910; }
+  canvas:active { cursor: grabbing; }
+  .controls { width: min(92vw, 480px); display: grid;
+              grid-template-columns: auto 1fr auto; gap: 8px 12px;
+              align-items: center; margin-top: 14px; }
+  .controls > .row { display: contents; }
+  .controls label { white-space: nowrap; }
+  .hidden { display: none !important; }
+  select, button { background: #1a2033; color: inherit; border: 1px solid #333c58;
+                   border-radius: 6px; padding: 5px 8px; font: inherit; }
+  input[type=range] { width: 100%; }
+  .value { font-variant-numeric: tabular-nums; min-width: 5.5em; text-align: right; }
+  .info { width: min(92vw, 480px); margin-top: 12px; color: #8d94ad; font-size: 13px; }
+  .info > div { margin-bottom: 4px; }
+  .legend span { display: inline-block; width: 10px; height: 10px; border-radius: 2px;
+                 margin: 0 4px 0 10px; vertical-align: -1px; }
+  .legend span:first-child { margin-left: 0; }
+</style>
+</head>
+<body>
+<h1>rustorbitals</h1>
+<div class="picker">
+  <select id="molecule" aria-label="Molecule">
+    <option value="0">H₂ – hydrogen</option>
+    <option value="1">H₂O – water</option>
+    <option value="2">NH₃ – ammonia</option>
+    <option value="3">CH₄ – methane</option>
+    <option value="4">C₂H₄ – ethylene</option>
+    <option value="5">H₂CO – formaldehyde</option>
+    <option value="6">C₆H₆ – benzene</option>
+  </select>
+</div>
+<canvas id="view" width="480" height="480"></canvas>
+<div class="progress hidden" id="progress"><div id="progress-bar"></div></div>
+
+<div class="controls">
+  <div class="row h2-only">
+    <label for="model">Model</label>
+    <select id="model">
+      <option value="0">Heitler-London (valence bond)</option>
+      <option value="1">Molecular orbital (LCAO)</option>
+    </select>
+    <span></span>
+  </div>
+
+  <div class="row">
+    <label for="mode">Show</label>
+    <select id="mode">
+      <option value="0">Electron density ρ</option>
+      <option value="1">Difference ρ(molecule) − ρ(free atoms)</option>
+      <option value="2">Molecular orbital ψ</option>
+    </select>
+    <button id="reset">Reset view</button>
+  </div>
+
+  <div class="row orbital-only">
+    <label for="orbital">Orbital</label>
+    <select id="orbital"></select>
+    <span></span>
+  </div>
+
+  <div class="row h2-only">
+    <label for="distance">Distance R</label>
+    <input id="distance" type="range" min="0.6" max="6" step="0.01">
+    <span class="value" id="distance-value"></span>
+  </div>
+
+  <div class="row h2-only">
+    <label for="zeta">Exponent ζ</label>
+    <input id="zeta" type="range" min="0.8" max="1.6" step="0.001">
+    <span class="value" id="zeta-value"></span>
+  </div>
+
+  <div class="row h2o-only">
+    <label for="oh">O–H length</label>
+    <input id="oh" type="range" min="1.4" max="3.2" step="0.01">
+    <span class="value" id="oh-value"></span>
+  </div>
+
+  <div class="row h2o-only">
+    <label for="angle">H–O–H angle</label>
+    <input id="angle" type="range" min="70" max="180" step="0.1">
+    <span class="value" id="angle-value"></span>
+  </div>
+</div>
+
+<div class="info">
+  <div id="method"></div>
+  <div id="stats"></div>
+  <div class="legend" id="legend"></div>
+  <div>Drag to rotate, scroll or pinch to zoom. Computed entirely in Rust/WebAssembly.</div>
+</div>
+
+<script src="main.js"></script>
+</body>
+</html>

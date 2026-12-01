@@ -1,0 +1,136 @@
+# rustorbitals – Elektronendichte kleiner Moleküle in 3D
+
+[![CI](https://github.com/MarkusFlad/rustorbitals/actions/workflows/ci.yml/badge.svg)](https://github.com/MarkusFlad/rustorbitals/actions/workflows/ci.yml)
+
+**▶ Live im Browser: <https://markusflad.github.io/rustorbitals/>**
+
+Interaktive 3D-Darstellung von Elektronendichte, Differenzdichte und
+Molekülorbitalen für H₂, H₂O, NH₃, CH₄, C₂H₄, H₂CO und C₆H₆, komplett in Rust gerechnet und als
+WebAssembly im Browser ausgeführt. Keine Crates, kein wasm-bindgen: Die
+Rust-Seite exportiert eine schlanke `extern "C"`-API, JavaScript kopiert nur
+den Framebuffer ins Canvas und leitet Ereignisse weiter.
+
+<p align="center">
+  <a href="https://markusflad.github.io/rustorbitals/"><img src="docs/screenshots/app.png" width="360" alt="Die Webanwendung mit dem π-HOMO von Benzol"></a>
+</p>
+
+## Screenshots
+
+Alle Bilder stammen direkt aus dem Rust-Renderer (`python3 tools/screenshots.py`).
+
+| | | |
+|:---:|:---:|:---:|
+| ![H₂ Dichte](docs/screenshots/h2_density.png) | ![H₂ Differenzdichte](docs/screenshots/h2_difference.png) | ![H₂O HOMO](docs/screenshots/h2o_homo.png) |
+| H₂: Elektronendichte (Heitler-London) | H₂: Differenzdichte – Bindungsladung rot | H₂O: 1b₁ (HOMO), freies Elektronenpaar |
+| ![NH₃ HOMO](docs/screenshots/nh3_homo.png) | ![CH₄ Dichte](docs/screenshots/ch4_density.png) | ![C₂H₄ HOMO](docs/screenshots/c2h4_homo.png) |
+| NH₃: freies Elektronenpaar (HOMO) | CH₄: Elektronendichte | C₂H₄: π-Bindung (HOMO) |
+| ![H₂CO Differenzdichte](docs/screenshots/h2co_difference.png) | ![C₆H₆ Dichte](docs/screenshots/c6h6_density.png) | ![C₆H₆ HOMO](docs/screenshots/c6h6_homo.png) |
+| H₂CO: Differenzdichte | C₆H₆: Elektronendichte | C₆H₆: π-Orbital (HOMO) |
+
+## Physik
+
+### H₂ – Modellwellenfunktionen mit Slater-1s-Orbitalen
+
+Kerne auf der x-Achse bei ±R/2, atomare Einheiten (bohr).
+
+| Modell | Wellenfunktion | Einteilchendichte ρ |
+|---|---|---|
+| Heitler-London | [a(1)b(2) + b(1)a(2)] / √(2(1+S²)) | (a² + b² + 2S·ab) / (1+S²) |
+| Molekülorbital | σg = (a+b)/√(2(1+S)), doppelt besetzt | (a+b)² / (1+S) |
+
+Standardwerte: variationell optimierte Parameter
+(HL: ζ = 1,166, R = 1,406 a₀ nach Wang 1928; MO: ζ = 1,197, R = 1,385 a₀).
+Im Orbitalmodus werden σg und σu* gezeigt.
+
+### Alle anderen Moleküle – Hartree-Fock (RHF/STO-3G)
+
+Eine vollständige, kleine Quantenchemie-Rechnung in Rust:
+
+- `gaussian.rs`: kontrahierte kartesische Gauß-Funktionen, Ein-Elektronen-
+  Integrale nach McMurchie-Davidson (plus langsame Referenz-ERIs für Tests)
+- `eri.rs`: schnelle Zwei-Elektronen-Integrale über Schalen: vorab
+  berechnete Hermite-Tabellen je Primitivpaar, eine R-Tabelle je
+  Primitivquartett für alle Komponenten, Boys-Funktion mit Abwärtsrekursion,
+  Primitiv- und Schwarz-Screening; schrittweise ausführbar
+- `scf.rs`: Jacobi-Eigenlöser, symmetrische Orthogonalisierung,
+  Roothaan-Hall-SCF mit DIIS
+- `molecule.rs`: STO-3G-Daten für H, C, N, O, eingebaute Geometrien
+  (experimentell), Referenzdichte freier Atome, Orbitalnamen
+  (C₂v für Wasser, σ/π für ebene Moleküle, sonst durchnummeriert)
+
+Geprüft gegen Literaturwerte (Eₕ):
+
+| Molekül | Basisfunktionen | Energie | Rechenzeit nativ |
+|---|---|---|---|
+| H₂O | 7 | −74,9629 | 3 ms |
+| NH₃ | 8 | −55,4540 | 6 ms |
+| CH₄ | 9 | −39,7268 | 7 ms |
+| H₂CO | 12 | −112,3538 | 16 ms |
+| C₂H₄ | 14 | −77,0721 | 28 ms |
+| C₆H₆ | 36 | −227,8906 | 0,8 s in 24 Schritten |
+
+Im Browser läuft die Rechnung in Schritten von je ca. 120 000
+Primitivquartetten (`mol_compute_step`), damit die Seite reagiert und einen
+Fortschrittsbalken zeigen kann. Bei Wasser lassen sich O–H-Abstand und
+Bindungswinkel live verändern.
+
+### Dargestellte Felder
+
+- Dichte: Isoflächen bei 0,25 / 0,1 / 0,025 / 0,005 e/bohr³
+- Differenzdichte ρ(Molekül) − ρ(freie Atome): rot Zunahme, blau Abnahme.
+  H₂: relativ zum Maximum je Vorzeichen; Hartree-Fock-Moleküle: fest bei
+  0,025 und 0,0075 e/bohr³, weil sonst die 2p-Umordnung direkt an den
+  schweren Kernen dominiert
+- Orbital ψ: Phase orange (+) / türkis (−), |ψ| = 0,15 und 0,06
+
+## Aufbau
+
+- `src/physics.rs` – H₂-Slater-Modelle
+- `src/gaussian.rs`, `src/eri.rs`, `src/scf.rs`, `src/molecule.rs` – Hartree-Fock
+- `src/volume.rs` – Gitter (96 Punkte auf 8 bohr, 56 im Entwurfsmodus,
+  bei großen Molekülen auf 1,6 Mio. Punkte begrenzt),
+  trilineare Interpolation, Gradient, Bounding-Box für Empty-Space-Skipping
+- `src/render.rs` – Raymarcher: geschachtelte, beleuchtete, transparente
+  Isoflächen und Kerne, Front-to-Back-Compositing
+- `src/lib.rs` – Zustand, Caching (SCF und Gitter) und FFI
+- `src/bin/preview.rs` – native Vorschau als PPM mit Zeitmessung
+- `www/` – `index.html` und `main.js`
+- `tests/wasm_smoke.mjs` – Node-Test des WASM-Moduls (alle Moleküle, Energien, Bilder)
+- `tools/screenshots.py` – erzeugt die Screenshots in `docs/screenshots/`
+- `.github/workflows/ci.yml` – CI und Deployment auf GitHub Pages
+
+## Bauen und starten
+
+```sh
+rustup target add wasm32-unknown-unknown   # einmalig
+./build.sh
+python3 -m http.server -d www 8000          # dann http://localhost:8000
+```
+
+Tests, native Vorschau und WASM-Smoke-Test:
+
+```sh
+cargo test --release
+cargo run --release --bin preview /tmp
+node tests/wasm_smoke.mjs www/rustorbitals.wasm
+```
+
+## CI und GitHub Pages
+
+Der Workflow `.github/workflows/ci.yml` prüft bei jedem Push und Pull
+Request:
+
+- **Rust:** `cargo fmt`, `clippy -D warnings`, `cargo doc`, alle Tests und
+  ein nativer Render aller Moleküle (Bilder als Artefakt `native-frames`)
+- **WebAssembly:** Build für `wasm32-unknown-unknown`, Smoke-Test in Node
+  (lädt das Modul ohne Imports wie die Webseite, rechnet alle Moleküle und
+  vergleicht die Energien mit den STO-3G-Literaturwerten), Syntaxcheck von
+  `main.js`, Zusammenstellen der Seite
+
+Bei einem Push auf den Default-Branch wird die Seite mit dem frisch gebauten
+`rustorbitals.wasm` auf GitHub Pages veröffentlicht. Die `.wasm`-Datei wird nicht
+committet (`.gitignore`). Einmalig nötig: *Settings → Pages → Source:
+„GitHub Actions“*.
+
+Während des Drehens wird mit 3×3-Pixelblöcken gerendert, beim Ziehen eines
+Reglers zusätzlich auf dem groben Gitter; nach dem Loslassen folgt das volle Bild.

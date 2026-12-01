@@ -1,0 +1,108 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust (fmt, clippy, docs, tests, native render)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Docs (no broken links)
+        run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
+      - name: Tests (integrals, SCF energies, densities, FFI)
+        run: cargo test --release
+      - name: Render every molecule natively (timings in the log)
+        run: |
+          mkdir -p /tmp/frames
+          cargo run --release --quiet --bin preview /tmp/frames
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-frames
+          path: /tmp/frames
+
+  wasm:
+    name: WebAssembly (build, Node smoke test, site)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build (cargo, wasm32-unknown-unknown)
+        run: cargo build --release --lib --target wasm32-unknown-unknown
+      - name: Smoke test (all molecules, energies, frames)
+        run: node tests/wasm_smoke.mjs target/wasm32-unknown-unknown/release/rustorbitals.wasm
+      - name: Check the web page script
+        run: node --check www/main.js
+      - name: Assemble the site
+        run: |
+          mkdir -p _site/screenshots
+          cp www/index.html www/main.js _site/
+          cp target/wasm32-unknown-unknown/release/rustorbitals.wasm _site/
+          cp docs/screenshots/*.png _site/screenshots/
+          ls -l _site
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site
+          path: _site
+
+  # Publishes the web app to GitHub Pages on every push to the default branch,
+  # with the rustorbitals.wasm built in the `wasm` job.
+  # One-time setup: Settings -> Pages -> Source: "GitHub Actions".
+  pages:
+    name: Deploy to GitHub Pages
+    if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    needs: [rust, wasm]
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url || steps.deploy2.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: site
+          path: _site
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      # deploy-pages sometimes fails right after the upload with "No artifacts
+      # named github-pages were found"; then it tries again after a pause
+      - id: deploy
+        uses: actions/deploy-pages@v4
+        continue-on-error: true
+      - name: Wait before the second attempt
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 60
+      - id: deploy2
+        if: steps.deploy.outcome == 'failure'
+        uses: actions/deploy-pages@v4

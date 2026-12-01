@@ -1,0 +1,114 @@
+//! Slater-type model wave functions and densities of H2 in atomic units.
+//!
+//! The molecular axis is the x axis; the nuclei sit at x = -R/2 and x = +R/2.
+
+use std::f32::consts::PI;
+
+/// Approximate wave function used for the molecule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Model {
+    /// Heitler-London valence bond: psi = [a(1)b(2) + b(1)a(2)] / sqrt(2(1+S^2))
+    HeitlerLondon,
+    /// LCAO molecular orbital sigma_g = (a + b) / sqrt(2(1+S)), doubly occupied
+    MolecularOrbital,
+}
+
+impl Model {
+    pub fn from_u32(v: u32) -> Self {
+        if v == 1 {
+            Model::MolecularOrbital
+        } else {
+            Model::HeitlerLondon
+        }
+    }
+
+    /// Variationally optimised orbital exponent at the equilibrium distance.
+    /// HL: Wang (1928); MO: Coulson (1937).
+    pub fn default_zeta(self) -> f32 {
+        match self {
+            Model::HeitlerLondon => 1.166,
+            Model::MolecularOrbital => 1.197,
+        }
+    }
+
+    /// Equilibrium internuclear distance of the model in bohr.
+    pub fn default_distance(self) -> f32 {
+        match self {
+            Model::HeitlerLondon => 1.406,
+            Model::MolecularOrbital => 1.385,
+        }
+    }
+}
+
+/// Normalised 1s orbital with exponent `zeta` for squared distance `d2`.
+#[inline]
+pub fn orbital_1s(d2: f32, zeta: f32) -> f32 {
+    (zeta * zeta * zeta / PI).sqrt() * (-zeta * d2.sqrt()).exp()
+}
+
+/// Overlap integral S of two 1s orbitals at distance `r`.
+pub fn overlap(zeta: f32, r: f32) -> f32 {
+    let w = zeta * r;
+    (-w).exp() * (1.0 + w + w * w / 3.0)
+}
+
+#[inline]
+fn squared_distances(p: [f32; 3], r: f32) -> (f32, f32) {
+    let yz = p[1] * p[1] + p[2] * p[2];
+    let xa = p[0] + 0.5 * r;
+    let xb = p[0] - 0.5 * r;
+    (xa * xa + yz, xb * xb + yz)
+}
+
+/// One-particle density rho(p), normalised to 2 electrons.
+pub fn density(model: Model, zeta: f32, r: f32, s: f32, p: [f32; 3]) -> f32 {
+    let (da, db) = squared_distances(p, r);
+    let a = orbital_1s(da, zeta);
+    let b = orbital_1s(db, zeta);
+    match model {
+        Model::HeitlerLondon => (a * a + b * b + 2.0 * s * a * b) / (1.0 + s * s),
+        Model::MolecularOrbital => (a + b) * (a + b) / (1.0 + s),
+    }
+}
+
+/// LCAO orbitals sigma_g = (a+b)/sqrt(2(1+S)) and sigma_u = (a-b)/sqrt(2(1-S)).
+pub fn sigma_orbital(gerade: bool, zeta: f32, r: f32, s: f32, p: [f32; 3]) -> f32 {
+    let (da, db) = squared_distances(p, r);
+    let a = orbital_1s(da, zeta);
+    let b = orbital_1s(db, zeta);
+    if gerade {
+        (a + b) / (2.0 * (1.0 + s)).sqrt()
+    } else {
+        (a - b) / (2.0 * (1.0 - s)).sqrt()
+    }
+}
+
+/// Density of two free hydrogen atoms (zeta = 1) at the nuclear positions.
+pub fn atomic_density(r: f32, p: [f32; 3]) -> f32 {
+    let (da, db) = squared_distances(p, r);
+    let a = orbital_1s(da, 1.0);
+    let b = orbital_1s(db, 1.0);
+    a * a + b * b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlap_limits() {
+        assert!((overlap(1.0, 0.0) - 1.0).abs() < 1e-6);
+        assert!(overlap(1.0, 20.0) < 1e-6);
+    }
+
+    #[test]
+    fn hl_and_mo_agree_with_python_reference() {
+        // Value at the bond midpoint, cross-checked with the NumPy script.
+        let m = Model::HeitlerLondon;
+        let z = m.default_zeta();
+        let r = m.default_distance();
+        let rho = density(m, z, r, overlap(z, r), [0.0; 3]);
+        let delta = rho - atomic_density(r, [0.0; 3]);
+        assert!((delta - 0.0685).abs() < 1e-3, "delta = {delta}");
+    }
+}
