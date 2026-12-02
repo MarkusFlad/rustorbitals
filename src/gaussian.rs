@@ -4,13 +4,17 @@
 
 use std::f64::consts::PI;
 
+/// Point or vector in 3D, in bohr.
 pub type P3 = [f64; 3];
 
+/// Contracted Cartesian Gaussian x^lx y^ly z^lz sum_k c_k exp(-a_k r²).
 #[derive(Clone, Debug)]
 pub struct Basis {
+    /// Centre in bohr
     pub center: P3,
     /// Cartesian powers (lx, ly, lz)
     pub l: [i32; 3],
+    /// Primitive exponents a_k in bohr⁻²
     pub exps: Vec<f64>,
     /// Contraction coefficients including primitive normalisation
     pub coefs: Vec<f64>,
@@ -19,6 +23,13 @@ pub struct Basis {
 impl Basis {
     /// Build from coefficients that refer to normalised primitives, then
     /// renormalise the contraction.
+    ///
+    /// # Arguments
+    /// * `center` – position in bohr.
+    /// * `l` – Cartesian powers (lx, ly, lz); s = (0,0,0), p_x = (1,0,0) …
+    /// * `exps` – primitive exponents in bohr⁻².
+    /// * `coefs` – contraction coefficients for normalised primitives (as
+    ///   tabulated for basis sets such as STO-3G), same length as `exps`.
     pub fn new(center: P3, l: [i32; 3], exps: &[f64], coefs: &[f64]) -> Self {
         let lsum = l[0] + l[1] + l[2];
         let coefs = exps
@@ -39,7 +50,10 @@ impl Basis {
         b
     }
 
-    /// Value at point `p` (f32 for grid evaluation speed).
+    /// Value of the function (f32 for grid evaluation speed).
+    ///
+    /// # Arguments
+    /// * `p` – position in bohr.
     #[inline]
     pub fn eval(&self, p: [f32; 3]) -> f32 {
         let dx = p[0] - self.center[0] as f32;
@@ -82,7 +96,11 @@ fn hermite_e(i: i32, j: i32, t: i32, qx: f64, a: f64, b: f64) -> f64 {
     }
 }
 
-/// Boys function F_n(T).
+/// Boys function F_n(T) = ∫₀¹ t^(2n) exp(-T t²) dt.
+///
+/// # Arguments
+/// * `n` – order (0..=4 are used for s and p functions).
+/// * `t` – argument T ≥ 0.
 pub fn boys(n: i32, t: f64) -> f64 {
     let nf = n as f64;
     if t < 1e-10 {
@@ -264,26 +282,44 @@ fn contract2(a: &Basis, b: &Basis, f: impl Fn(f64, f64) -> f64) -> f64 {
     s
 }
 
+/// Overlap integral ⟨a|b⟩.
+///
+/// # Arguments
+/// * `a`, `b` – the two basis functions.
 pub fn overlap(a: &Basis, b: &Basis) -> f64 {
     contract2(a, b, |ea, eb| {
         prim_overlap(ea, a.l, a.center, eb, b.l, b.center)
     })
 }
 
+/// Kinetic energy integral ⟨a| -½∇² |b⟩ in hartree.
+///
+/// # Arguments
+/// * `a`, `b` – the two basis functions.
 pub fn kinetic(a: &Basis, b: &Basis) -> f64 {
     contract2(a, b, |ea, eb| {
         prim_kinetic(ea, a.l, a.center, eb, b.l, b.center)
     })
 }
 
-/// Attraction to a nucleus of charge `z` at `c` (negative).
+/// Nuclear attraction integral ⟨a| -z/|r-c| |b⟩ in hartree (negative).
+///
+/// # Arguments
+/// * `a`, `b` – the two basis functions.
+/// * `c` – position of the nucleus in bohr.
+/// * `z` – nuclear charge.
 pub fn nuclear(a: &Basis, b: &Basis, c: P3, z: f64) -> f64 {
     -z * contract2(a, b, |ea, eb| {
         prim_nuclear(ea, a.l, a.center, eb, b.l, b.center, c)
     })
 }
 
-/// Electron repulsion integral (ab|cd) in chemists' notation.
+/// Electron repulsion integral (ab|cd) in chemists' notation, in hartree.
+/// Slow reference implementation; the program uses [`crate::eri`].
+///
+/// # Arguments
+/// * `a`, `b` – basis functions of electron 1.
+/// * `c`, `d` – basis functions of electron 2.
 pub fn eri(a: &Basis, b: &Basis, c: &Basis, d: &Basis) -> f64 {
     let mut s = 0.0;
     for (&ea, &ka) in a.exps.iter().zip(&a.coefs) {
@@ -305,41 +341,42 @@ pub fn eri(a: &Basis, b: &Basis, c: &Basis, d: &Basis) -> f64 {
     s
 }
 
-// ------------------------------------------------------------ STO-3G ----
-
-const STO3G_1S_COEFS: [f64; 3] = [0.15432897, 0.53532814, 0.44463454];
-const STO3G_2S_COEFS: [f64; 3] = [-0.09996723, 0.39951283, 0.70011547];
-const STO3G_2P_COEFS: [f64; 3] = [0.15591627, 0.60768372, 0.39195739];
-
-pub fn sto3g_hydrogen(c: P3) -> Vec<Basis> {
-    vec![Basis::new(
-        c,
-        [0, 0, 0],
-        &[3.42525091, 0.62391373, 0.16885540],
-        &STO3G_1S_COEFS,
-    )]
-}
-
-/// O: 1s, 2s, 2px, 2py, 2pz (in this order).
-pub fn sto3g_oxygen(c: P3) -> Vec<Basis> {
-    let sp = [5.0331513, 1.1695961, 0.3803890];
-    vec![
-        Basis::new(
-            c,
-            [0, 0, 0],
-            &[130.7093200, 23.8088610, 6.4436083],
-            &STO3G_1S_COEFS,
-        ),
-        Basis::new(c, [0, 0, 0], &sp, &STO3G_2S_COEFS),
-        Basis::new(c, [1, 0, 0], &sp, &STO3G_2P_COEFS),
-        Basis::new(c, [0, 1, 0], &sp, &STO3G_2P_COEFS),
-        Basis::new(c, [0, 0, 1], &sp, &STO3G_2P_COEFS),
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // STO-3G data for the integral tests (the program uses molecule.rs)
+    // ------------------------------------------------------------ STO-3G ----
+
+    const STO3G_1S_COEFS: [f64; 3] = [0.15432897, 0.53532814, 0.44463454];
+    const STO3G_2S_COEFS: [f64; 3] = [-0.09996723, 0.39951283, 0.70011547];
+    const STO3G_2P_COEFS: [f64; 3] = [0.15591627, 0.60768372, 0.39195739];
+
+    fn sto3g_hydrogen(c: P3) -> Vec<Basis> {
+        vec![Basis::new(
+            c,
+            [0, 0, 0],
+            &[3.42525091, 0.62391373, 0.16885540],
+            &STO3G_1S_COEFS,
+        )]
+    }
+
+    /// O: 1s, 2s, 2px, 2py, 2pz (in this order).
+    fn sto3g_oxygen(c: P3) -> Vec<Basis> {
+        let sp = [5.0331513, 1.1695961, 0.3803890];
+        vec![
+            Basis::new(
+                c,
+                [0, 0, 0],
+                &[130.7093200, 23.8088610, 6.4436083],
+                &STO3G_1S_COEFS,
+            ),
+            Basis::new(c, [0, 0, 0], &sp, &STO3G_2S_COEFS),
+            Basis::new(c, [1, 0, 0], &sp, &STO3G_2P_COEFS),
+            Basis::new(c, [0, 1, 0], &sp, &STO3G_2P_COEFS),
+            Basis::new(c, [0, 0, 1], &sp, &STO3G_2P_COEFS),
+        ]
+    }
 
     #[test]
     fn boys_values() {

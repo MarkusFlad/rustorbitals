@@ -11,10 +11,13 @@ use crate::gaussian::{Basis, P3};
 /// (normalised) coefficients.
 #[derive(Clone, Debug)]
 pub struct Shell {
+    /// Centre in bohr
     pub center: P3,
     /// 0 = s, 1 = p
     pub l: usize,
+    /// Primitive exponents in bohr⁻²
     pub exps: Vec<f64>,
+    /// Contraction coefficients including primitive normalisation
     pub coefs: Vec<f64>,
     /// Index of the first basis function of this shell
     pub first: usize,
@@ -24,6 +27,7 @@ const S_COMPS: [[usize; 3]; 1] = [[0, 0, 0]];
 const P_COMPS: [[usize; 3]; 3] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 
 impl Shell {
+    /// Cartesian powers of the components: one for s, three (x, y, z) for p.
     pub fn comps(&self) -> &'static [[usize; 3]] {
         if self.l == 0 {
             &S_COMPS
@@ -46,7 +50,14 @@ impl Shell {
     }
 
     /// Build from coefficients that refer to normalised primitives and
-    /// renormalise the contraction.
+    /// renormalise the contraction. `first` is set to 0; the caller numbers
+    /// the shells.
+    ///
+    /// # Arguments
+    /// * `center` – position in bohr.
+    /// * `l` – angular momentum, 0 = s or 1 = p.
+    /// * `exps` – primitive exponents in bohr⁻².
+    /// * `coefs` – contraction coefficients for normalised primitives.
     pub fn new(center: P3, l: usize, exps: &[f64], coefs: &[f64]) -> Self {
         let b = Basis::new(center, [l as i32, 0, 0], exps, coefs);
         Shell {
@@ -278,10 +289,16 @@ pub struct EriJob {
     next_kl: usize,
     total_work: f64,
     done_work: f64,
+    /// Result: (ij|kl) at `((i * n + j) * n + k) * n + l`
     pub g: Vec<f64>,
 }
 
 impl EriJob {
+    /// Prepare the job: primitive pairs, Schwarz bounds and the work estimate.
+    ///
+    /// # Arguments
+    /// * `shells` – all shells of the molecule, with `first` set to the
+    ///   index of their first basis function.
     pub fn new(shells: Vec<Shell>) -> Self {
         let n: usize = shells.iter().map(|s| s.comps().len()).sum();
         let mut pairs = Vec::new();
@@ -320,14 +337,17 @@ impl EriJob {
         }
     }
 
+    /// Number of basis functions.
     pub fn n(&self) -> usize {
         self.n
     }
 
+    /// True once all integrals are computed.
     pub fn done(&self) -> bool {
         self.next_ij >= self.pairs.len()
     }
 
+    /// Fraction of the work done, 0..1 (1 only when finished).
     pub fn progress(&self) -> f64 {
         if self.done() {
             1.0
@@ -336,7 +356,11 @@ impl EriJob {
         }
     }
 
-    /// Process roughly `budget` primitive quartets; returns true when done.
+    /// Continue computing; returns true when done.
+    ///
+    /// # Arguments
+    /// * `budget` – about how many primitive quartets to process in this
+    ///   call (screened-out quartets count as one).
     pub fn step(&mut self, budget: usize) -> bool {
         let mut buf = vec![0.0; 81];
         let mut spent = 0usize;

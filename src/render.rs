@@ -1,5 +1,9 @@
 //! Software ray marcher: draws nested, lit, translucent isosurfaces of the
 //! volume plus the nuclei into an RGBA framebuffer.
+//!
+//! The algorithm is described in `docs/RAYMARCHING.md`. Each pixel is
+//! independent, so [`render`] can draw any band of rows; several instances
+//! (Web Workers in the browser) can share a frame without threads here.
 
 use crate::volume::{Mode, Volume};
 
@@ -40,10 +44,13 @@ fn norm(a: V3) -> V3 {
 }
 
 /// Orbit camera around the origin, z axis up.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
+    /// Angle around the z axis in radians
     pub yaw: f32,
+    /// Elevation above the xy plane in radians (clamped to ±1.5)
     pub pitch: f32,
+    /// Distance from the origin in bohr (clamped to 5..40)
     pub distance: f32,
 }
 
@@ -59,11 +66,20 @@ impl Default for Camera {
 }
 
 impl Camera {
+    /// Turn the camera around the molecule.
+    ///
+    /// # Arguments
+    /// * `dyaw` – change of the angle around the z axis in radians.
+    /// * `dpitch` – change of the elevation in radians.
     pub fn rotate(&mut self, dyaw: f32, dpitch: f32) {
         self.yaw += dyaw;
         self.pitch = (self.pitch + dpitch).clamp(-1.5, 1.5);
     }
 
+    /// Move the camera closer or further away.
+    ///
+    /// # Arguments
+    /// * `factor` – multiplies the distance (< 1 zooms in).
     pub fn zoom(&mut self, factor: f32) {
         self.distance = (self.distance * factor).clamp(5.0, 40.0);
     }
@@ -83,7 +99,9 @@ impl Camera {
     }
 }
 
+/// One isosurface: field value, colour and opacity.
 pub struct Level {
+    /// Field value of the surface (negative for depletion or negative phase)
     pub value: f32,
     color: V3,
     alpha: f32,
@@ -96,8 +114,13 @@ pub const ORBITAL_LEVELS: [f32; 2] = [0.15, 0.06];
 /// Difference density shells as fractions of the positive/negative maximum.
 pub const DIFFERENCE_FRACTIONS: [f32; 2] = [0.5, 0.15];
 
-/// `diff_scale` = (positive, negative) reference magnitude for the
-/// difference density shells.
+/// Isosurfaces drawn for a display mode.
+///
+/// # Arguments
+/// * `mode` – field shown (density, difference density, orbital).
+/// * `diff_scale` – (positive, negative) reference magnitude for the
+///   difference density shells; the shells sit at [`DIFFERENCE_FRACTIONS`]
+///   of it. Ignored for the other modes.
 pub fn levels(mode: Mode, diff_scale: (f32, f32)) -> Vec<Level> {
     let lv = |value, c: [u8; 3], alpha| Level {
         value,
@@ -142,8 +165,11 @@ pub fn levels(mode: Mode, diff_scale: (f32, f32)) -> Vec<Level> {
 
 /// A nucleus drawn as a small shaded sphere.
 pub struct Atom {
+    /// Position in bohr
     pub pos: V3,
+    /// Radius of the drawn sphere in bohr
     pub radius: f32,
+    /// RGB colour, 0..1
     pub color: V3,
 }
 
@@ -170,8 +196,20 @@ fn ray_sphere(o: V3, d: V3, c: V3, r: f32) -> Option<f32> {
     (disc >= 0.0).then(|| -b - disc.sqrt()).filter(|t| *t > 0.0)
 }
 
-/// Render into `fb` (RGBA, `width * height * 4` bytes). `block` > 1 renders
-/// one ray per block of pixels for fast previews while dragging.
+/// Ray march the rows `rows.0..rows.1` of a frame into `fb`.
+///
+/// # Arguments
+/// * `vol` – sampled field with its active box.
+/// * `lvls` – isosurfaces to draw (see [`levels`]).
+/// * `atoms` – nuclei drawn as spheres.
+/// * `cam` – camera position and orientation.
+/// * `fb` – RGBA framebuffer of the whole frame, `width * height * 4` bytes;
+///   only the requested rows are written.
+/// * `width`, `height` – frame size in pixels.
+/// * `block` – one ray per `block × block` pixels (1 = full quality, 2–3
+///   for fast previews while dragging; also uses coarser ray steps).
+/// * `rows` – half-open range of rows to draw; the start is rounded down to
+///   a multiple of `block` so bands from several calls fit together.
 #[allow(clippy::too_many_arguments)]
 pub fn render(
     vol: &Volume,
@@ -182,14 +220,17 @@ pub fn render(
     width: usize,
     height: usize,
     block: usize,
+    rows: (usize, usize),
 ) {
     let block = block.max(1);
+    let y0 = rows.0 / block * block;
+    let y1 = rows.1.min(height);
     let (eye, fwd, right, up) = cam.basis();
     let to_light = norm(add(add(mul(fwd, -1.0), mul(up, 0.8)), mul(right, -0.5)));
     let half_vec = norm(add(to_light, mul(fwd, -1.0)));
-    let tan_half = (0.35f32).tan(); // ~40 degree vertical field of view
-                                    // The field of view applies to the shorter side, so the molecule fits
-                                    // in portrait (phone) and landscape windows alike
+    // ~40 degree field of view on the shorter side, so the molecule fits in
+    // portrait (phone) and landscape windows alike
+    let tan_half = (0.35f32).tan();
     let aspect = width as f32 / height as f32;
     let (fov_x, fov_y) = if aspect >= 1.0 {
         (tan_half * aspect, tan_half)
@@ -199,7 +240,7 @@ pub fn render(
     // Coarser steps for previews; the linear refinement keeps shells smooth
     let step = vol.spacing * if block > 1 { 2.0 } else { 1.25 };
 
-    for py in (0..height).step_by(block) {
+    for py in (y0..y1).step_by(block) {
         for px in (0..width).step_by(block) {
             let cx = (px as f32 + 0.5 * block as f32) / width as f32 * 2.0 - 1.0;
             let cy = 1.0 - (py as f32 + 0.5 * block as f32) / height as f32 * 2.0;
@@ -278,7 +319,7 @@ pub fn render(
                 (col[2].clamp(0.0, 1.0) * 255.0) as u8,
                 255,
             ];
-            for by in py..(py + block).min(height) {
+            for by in py..(py + block).min(y1) {
                 for bx in px..(px + block).min(width) {
                     let i = (by * width + bx) * 4;
                     fb[i..i + 4].copy_from_slice(&rgba);

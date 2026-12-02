@@ -1,4 +1,10 @@
 //! Scalar field sampled on a regular 3D grid with trilinear interpolation.
+//!
+//! Building a volume is split into three steps so the work can be shared
+//! between several instances (Web Workers in the browser) without threads in
+//! this crate: [`Grid::new`] fixes the geometry, [`Grid::fill_layers`] samples
+//! any range of z layers, and [`Volume::from_data`] assembles the layers and
+//! computes the statistics. [`Volume::build`] does all three in one go.
 
 /// Which scalar field is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,6 +18,11 @@ pub enum Mode {
 }
 
 impl Mode {
+    /// Decode the mode number used by the FFI.
+    ///
+    /// # Arguments
+    /// * `v` – 0 = density, 1 = difference density, 2 = orbital; other
+    ///   values fall back to the density.
     pub fn from_u32(v: u32) -> Self {
         match v {
             1 => Mode::Difference,
@@ -19,41 +30,50 @@ impl Mode {
             _ => Mode::Density,
         }
     }
+
+    /// Mode number used by the FFI (inverse of [`Mode::from_u32`]).
+    pub fn to_u32(self) -> u32 {
+        match self {
+            Mode::Density => 0,
+            Mode::Difference => 1,
+            Mode::Orbital => 2,
+        }
+    }
 }
 
 /// Margin around the nuclei in bohr.
 pub const MARGIN: f32 = 4.0;
-/// Grid points across 2 * MARGIN (full quality and draft while dragging),
-/// and the cap on the total number of points for large molecules.
+/// Grid points across 2 * MARGIN at full quality.
 pub const GRID_N: usize = 96;
+/// Grid points across 2 * MARGIN in draft mode (while a slider is dragged).
 pub const GRID_N_DRAFT: usize = 56;
+/// Upper limit for the total number of grid points at full quality.
 pub const MAX_POINTS: f32 = 1.6e6;
+/// Upper limit for the total number of grid points in draft mode.
 pub const MAX_POINTS_DRAFT: f32 = 0.3e6;
 
-pub struct Volume {
-    pub nx: usize,
-    pub ny: usize,
-    pub nz: usize,
+/// Geometry of a sampling grid: point counts, origin and spacing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grid {
+    /// Number of points along x, y and z
+    pub n: [usize; 3],
+    /// Position of the first grid point in bohr
     pub min: [f32; 3],
+    /// Position of the last grid point in bohr
     pub max: [f32; 3],
+    /// Distance between neighbouring points in bohr
     pub spacing: f32,
-    data: Vec<f32>,
-    /// Largest positive value on the grid
-    pub max_pos: f32,
-    /// Largest magnitude of negative values on the grid
-    pub max_neg: f32,
-    /// Integral of the field over the box
-    pub integral: f32,
-    /// Integral of the squared field (norm check for orbitals)
-    pub integral_sq: f32,
-    /// Bounding box of all voxels that can carry an isosurface
-    pub active_min: [f32; 3],
-    pub active_max: [f32; 3],
 }
 
-impl Volume {
-    /// Sample `field` on a grid covering the nuclei in `[lo, hi]` plus MARGIN.
-    pub fn build(field: &dyn Fn([f32; 3]) -> f32, lo: [f32; 3], hi: [f32; 3], draft: bool) -> Self {
+impl Grid {
+    /// Grid covering the nuclei plus [`MARGIN`] on every side.
+    ///
+    /// # Arguments
+    /// * `lo`, `hi` – lower and upper corner of the bounding box of all
+    ///   nuclei in bohr.
+    /// * `draft` – coarse grid for quick feedback ([`GRID_N_DRAFT`],
+    ///   [`MAX_POINTS_DRAFT`]) instead of full quality.
+    pub fn new(lo: [f32; 3], hi: [f32; 3], draft: bool) -> Self {
         let (grid_n, max_points) = if draft {
             (GRID_N_DRAFT, MAX_POINTS_DRAFT)
         } else {
@@ -71,40 +91,139 @@ impl Volume {
             min[a] = centre - 0.5 * (n[a] - 1) as f32 * h;
             max[a] = centre + 0.5 * (n[a] - 1) as f32 * h;
         }
-        let [nx, ny, nz] = n;
-        let mut data = Vec::with_capacity(nx * ny * nz);
-        let (mut max_pos, mut max_neg, mut sum, mut sum_sq) = (0.0f32, 0.0f32, 0.0f64, 0.0f64);
-        for k in 0..nz {
-            let z = min[2] + k as f32 * h;
-            for j in 0..ny {
-                let y = min[1] + j as f32 * h;
-                for i in 0..nx {
-                    let v = field([min[0] + i as f32 * h, y, z]);
-                    max_pos = max_pos.max(v);
-                    max_neg = max_neg.max(-v);
-                    sum += v as f64;
-                    sum_sq += (v * v) as f64;
-                    data.push(v);
-                }
-            }
-        }
-        let dv = (h as f64).powi(3);
-        let integral = (sum * dv) as f32;
-        let integral_sq = (sum_sq * dv) as f32;
-        Volume {
-            nx,
-            ny,
-            nz,
+        Grid {
+            n,
             min,
             max,
             spacing: h,
+        }
+    }
+
+    /// Number of values in one z layer (`nx * ny`).
+    pub fn layer_len(&self) -> usize {
+        self.n[0] * self.n[1]
+    }
+
+    /// Total number of grid points.
+    pub fn len(&self) -> usize {
+        self.layer_len() * self.n[2]
+    }
+
+    /// True if the grid has no points.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Sample `field` on the z layers `k0..k1` and append the values to `out`
+    /// (x fastest, then y, then z).
+    ///
+    /// # Arguments
+    /// * `field` – scalar field to sample, position in bohr.
+    /// * `k0`, `k1` – half-open range of z layers; clamped to the grid.
+    /// * `out` – receives `layer_len() * (k1 - k0)` values.
+    pub fn fill_layers(
+        &self,
+        field: &dyn Fn([f32; 3]) -> f32,
+        k0: usize,
+        k1: usize,
+        out: &mut Vec<f32>,
+    ) {
+        let [nx, ny, nz] = self.n;
+        let h = self.spacing;
+        for k in k0.min(nz)..k1.min(nz) {
+            let z = self.min[2] + k as f32 * h;
+            for j in 0..ny {
+                let y = self.min[1] + j as f32 * h;
+                for i in 0..nx {
+                    out.push(field([self.min[0] + i as f32 * h, y, z]));
+                }
+            }
+        }
+    }
+}
+
+/// A sampled scalar field with its statistics and the box worth ray marching.
+pub struct Volume {
+    /// Number of points along x
+    pub nx: usize,
+    /// Number of points along y
+    pub ny: usize,
+    /// Number of points along z
+    pub nz: usize,
+    /// Position of the first grid point in bohr
+    pub min: [f32; 3],
+    /// Position of the last grid point in bohr
+    pub max: [f32; 3],
+    /// Distance between neighbouring points in bohr
+    pub spacing: f32,
+    data: Vec<f32>,
+    /// Largest positive value on the grid
+    pub max_pos: f32,
+    /// Largest magnitude of negative values on the grid
+    pub max_neg: f32,
+    /// Integral of the field over the box
+    pub integral: f32,
+    /// Integral of the squared field (norm check for orbitals)
+    pub integral_sq: f32,
+    /// Lower corner of the box containing all voxels that can carry an isosurface
+    pub active_min: [f32; 3],
+    /// Upper corner of that box
+    pub active_max: [f32; 3],
+}
+
+impl Volume {
+    /// Sample `field` on a grid covering the nuclei in `[lo, hi]` plus
+    /// [`MARGIN`] (all three steps of the module description at once).
+    ///
+    /// # Arguments
+    /// * `field` – scalar field to sample, position in bohr.
+    /// * `lo`, `hi` – bounding box of the nuclei in bohr.
+    /// * `draft` – use the coarse draft grid.
+    pub fn build(field: &dyn Fn([f32; 3]) -> f32, lo: [f32; 3], hi: [f32; 3], draft: bool) -> Self {
+        let grid = Grid::new(lo, hi, draft);
+        let mut data = Vec::with_capacity(grid.len());
+        grid.fill_layers(field, 0, grid.n[2], &mut data);
+        Volume::from_data(&grid, data)
+    }
+
+    /// Assemble a volume from sampled values and compute its statistics.
+    /// The active box still spans the whole grid; see
+    /// [`Volume::shrink_active_box`].
+    ///
+    /// # Arguments
+    /// * `grid` – geometry the values were sampled on.
+    /// * `data` – `grid.len()` values in the order of [`Grid::fill_layers`].
+    ///
+    /// # Panics
+    /// If `data` does not have `grid.len()` values.
+    pub fn from_data(grid: &Grid, data: Vec<f32>) -> Self {
+        assert_eq!(
+            data.len(),
+            grid.len(),
+            "volume data does not match the grid"
+        );
+        let (mut max_pos, mut max_neg, mut sum, mut sum_sq) = (0.0f32, 0.0f32, 0.0f64, 0.0f64);
+        for &v in &data {
+            max_pos = max_pos.max(v);
+            max_neg = max_neg.max(-v);
+            sum += v as f64;
+            sum_sq += (v * v) as f64;
+        }
+        let dv = (grid.spacing as f64).powi(3);
+        Volume {
+            nx: grid.n[0],
+            ny: grid.n[1],
+            nz: grid.n[2],
+            min: grid.min,
+            max: grid.max,
+            spacing: grid.spacing,
             data,
             max_pos,
             max_neg,
-            integral,
-            integral_sq,
-            active_min: min,
-            active_max: max,
+            integral: (sum * dv) as f32,
+            integral_sq: (sum_sq * dv) as f32,
+            active_min: grid.min,
+            active_max: grid.max,
         }
     }
 
@@ -127,7 +246,12 @@ impl Volume {
         }
     }
 
-    /// Restrict ray marching to voxels with `v >= pos` or `-v >= neg`.
+    /// Restrict ray marching to the voxels that can carry an isosurface.
+    ///
+    /// # Arguments
+    /// * `pos` – smallest positive isovalue; voxels with `v >= pos` count.
+    /// * `neg` – smallest magnitude of a negative isovalue; voxels with
+    ///   `-v >= neg` count. Pass `f32::INFINITY` if there is none.
     pub fn shrink_active_box(&mut self, pos: f32, neg: f32) {
         let mut lo = [usize::MAX; 3];
         let mut hi = [0usize; 3];
@@ -164,7 +288,10 @@ impl Volume {
         self.data[(k * self.ny + j) * self.nx + i]
     }
 
-    /// Trilinear sample; 0 outside the grid.
+    /// Trilinear interpolation of the field; 0 outside the grid.
+    ///
+    /// # Arguments
+    /// * `p` – position in bohr.
     #[inline]
     pub fn sample(&self, p: [f32; 3]) -> f32 {
         let inv = 1.0 / self.spacing;
@@ -187,7 +314,10 @@ impl Volume {
         lerp(lerp(c00, c10, ty), lerp(c01, c11, ty), tz)
     }
 
-    /// Gradient by central differences.
+    /// Gradient of the field by central differences (one grid spacing).
+    ///
+    /// # Arguments
+    /// * `p` – position in bohr.
     pub fn gradient(&self, p: [f32; 3]) -> [f32; 3] {
         let e = self.spacing;
         let d = |axis: usize| {
@@ -198,5 +328,28 @@ impl Volume {
             (self.sample(a) - self.sample(b)) / (2.0 * e)
         };
         [d(0), d(1), d(2)]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layers_in_pieces_equal_one_pass() {
+        let field = |p: [f32; 3]| {
+            (-(p[0] * p[0] + 2.0 * p[1] * p[1] + 0.5 * p[2] * p[2])).exp() - 0.1 * p[0]
+        };
+        let grid = Grid::new([-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], true);
+        let whole = Volume::build(&field, [-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], true);
+        let mut pieces = Vec::new();
+        let nz = grid.n[2];
+        for (k0, k1) in [(0, 7), (7, 8), (8, nz / 2), (nz / 2, nz + 5)] {
+            grid.fill_layers(&field, k0, k1, &mut pieces);
+        }
+        let assembled = Volume::from_data(&grid, pieces);
+        assert_eq!(assembled.data, whole.data);
+        assert_eq!(assembled.integral, whole.integral);
+        assert_eq!(assembled.max_neg, whole.max_neg);
     }
 }

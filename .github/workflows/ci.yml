@@ -59,12 +59,14 @@ jobs:
         run: cargo build --release --lib --target wasm32-unknown-unknown
       - name: Smoke test (all molecules, energies, frames)
         run: node tests/wasm_smoke.mjs target/wasm32-unknown-unknown/release/rustorbitals.wasm
-      - name: Check the web page script
-        run: node --check www/main.js
+      - name: Check the web page scripts
+        run: |
+          node --check www/main.js
+          node --check www/worker.js
       - name: Assemble the site
         run: |
           mkdir -p _site/screenshots
-          cp www/index.html www/main.js _site/
+          cp www/index.html www/main.js www/worker.js _site/
           cp target/wasm32-unknown-unknown/release/rustorbitals.wasm _site/
           cp docs/screenshots/*.png _site/screenshots/
           ls -l _site

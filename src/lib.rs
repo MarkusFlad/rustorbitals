@@ -9,6 +9,7 @@
 // Index loops mirror the formulas (matrix and Cartesian components) more
 // clearly than iterator chains in this numerical code.
 #![allow(clippy::needless_range_loop)]
+#![warn(missing_docs)]
 
 pub mod eri;
 pub mod gaussian;
@@ -23,7 +24,7 @@ use std::sync::Mutex;
 use molecule::{Builtin, Job, Species, System, WATER_ANGLE_DEG, WATER_OH_BOHR};
 use physics::{atomic_density, density, overlap, sigma_orbital, Model};
 use render::{Atom, Camera};
-use volume::{Mode, Volume};
+use volume::{Grid, Mode, Volume};
 
 /// Molecule ids used by the UI.
 pub const MOLECULES: [&str; 7] = ["H2", "H2O", "NH3", "CH4", "C2H4", "H2CO", "C6H6"];
@@ -36,19 +37,24 @@ pub const STEP_BUDGET: usize = 120_000;
 /// heavy nuclei would otherwise hide the bonding features.
 pub const HF_DIFF_SCALE: f32 = 0.05;
 
+/// What is shown: molecule, field and the adjustable parameters.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Params {
-    /// Index into MOLECULES
+    /// Index into [`MOLECULES`]
     pub molecule: usize,
+    /// Field shown (density, difference density, orbital)
     pub mode: Mode,
-    /// Index of the orbital shown in orbital mode
+    /// Index of the orbital shown in orbital mode (`usize::MAX` = HOMO once known)
     pub orbital: usize,
-    // H2
+    /// H2: model wave function
     pub model: Model,
+    /// H2: internuclear distance in bohr
     pub distance: f32,
+    /// H2: orbital exponent
     pub zeta: f32,
-    // H2O
+    /// H2O: O–H bond length in bohr
     pub oh: f32,
+    /// H2O: H–O–H angle in degrees
     pub angle_deg: f32,
 }
 
@@ -86,8 +92,15 @@ impl Params {
     }
 }
 
+/// Number of values in [`Viewer::export_state`].
+pub const STATE_LEN: usize = 14;
+
+/// Complete viewer: parameters, camera, pending or finished calculation,
+/// cached volume and framebuffer.
 pub struct Viewer {
+    /// Molecule, field and model parameters
     pub params: Params,
+    /// Camera around the molecule
     pub camera: Camera,
     /// Coarse grid for quick feedback while a slider is being dragged
     pub draft: bool,
@@ -98,9 +111,16 @@ pub struct Viewer {
     width: usize,
     height: usize,
     fb: Vec<u8>,
+    /// Exchange buffers for the FFI (state, SCF result, volume layers)
+    f64_buf: Vec<f64>,
+    f32_buf: Vec<f32>,
 }
 
 impl Viewer {
+    /// New viewer showing H2 (Heitler-London) at its equilibrium geometry.
+    ///
+    /// # Arguments
+    /// * `width`, `height` – framebuffer size in pixels.
     pub fn new(width: usize, height: usize) -> Self {
         Viewer {
             params: Params::default(),
@@ -113,10 +133,15 @@ impl Viewer {
             width,
             height,
             fb: vec![0; width * height * 4],
+            f64_buf: Vec::new(),
+            f32_buf: Vec::new(),
         }
     }
 
     /// Change the framebuffer size (e.g. when the browser window changes).
+    ///
+    /// # Arguments
+    /// * `width`, `height` – new size in pixels (at least 1).
     pub fn resize(&mut self, width: usize, height: usize) {
         self.width = width.max(1);
         self.height = height.max(1);
@@ -124,19 +149,27 @@ impl Viewer {
     }
 
     /// Switch H2 model and reset distance and zeta to its optimised values.
+    ///
+    /// # Arguments
+    /// * `model` – Heitler-London or molecular orbital.
     pub fn set_model(&mut self, model: Model) {
         self.params.model = model;
         self.params.distance = model.default_distance();
         self.params.zeta = model.default_zeta();
     }
 
-    /// Switch molecule; the orbital index is set to the HOMO once known.
+    /// Switch molecule; the orbital index is set to the HOMO once known and
+    /// the camera is reset to fit the molecule.
+    ///
+    /// # Arguments
+    /// * `index` – index into [`MOLECULES`].
     pub fn set_molecule(&mut self, index: usize) {
         self.params.molecule = index.min(MOLECULES.len() - 1);
         self.params.orbital = usize::MAX; // resolved to HOMO when ready
         self.reset_view();
     }
 
+    /// Camera distance and angle that fit the current molecule.
     pub fn reset_view(&mut self) {
         let r = self
             .atom_positions()
@@ -169,6 +202,10 @@ impl Viewer {
     }
 
     /// Advance the pending calculation; returns progress in [0, 1].
+    ///
+    /// # Arguments
+    /// * `budget` – about how many primitive integral quartets to compute
+    ///   (see [`STEP_BUDGET`]).
     pub fn compute_step(&mut self, budget: usize) -> f32 {
         if self.params.builtin().is_none() {
             return 1.0;
@@ -193,6 +230,8 @@ impl Viewer {
         while self.compute_step(usize::MAX) < 1.0 {}
     }
 
+    /// True if everything needed for drawing is available (always for H2,
+    /// after the SCF for the other molecules).
     pub fn ready(&mut self) -> bool {
         if self.params.builtin().is_none() {
             return true;
@@ -210,12 +249,14 @@ impl Viewer {
         self.params.orbital = self.params.orbital.min(n - 1);
     }
 
+    /// Solved Hartree-Fock system of the current molecule, if available.
     pub fn system(&self) -> Option<&System> {
         self.system
             .as_ref()
             .filter(|s| Some(s.kind) == self.params.builtin())
     }
 
+    /// Number of orbitals that can be shown (0 while computing).
     pub fn orbital_count(&self) -> usize {
         match self.params.molecule {
             0 => 2,
@@ -223,6 +264,7 @@ impl Viewer {
         }
     }
 
+    /// Number of doubly occupied orbitals (0 while computing).
     pub fn occupied_count(&self) -> usize {
         match self.params.molecule {
             0 => 1,
@@ -230,6 +272,10 @@ impl Viewer {
         }
     }
 
+    /// Symmetry species and running number of an orbital.
+    ///
+    /// # Arguments
+    /// * `i` – orbital index, 0 = lowest energy.
     pub fn orbital_label(&self, i: usize) -> (Species, u32) {
         match self.params.molecule {
             0 => (
@@ -261,6 +307,7 @@ impl Viewer {
             .unwrap_or_default()
     }
 
+    /// Nuclei with radius and colour for drawing.
     pub fn atoms(&mut self) -> Vec<Atom> {
         self.atom_positions()
             .into_iter()
@@ -301,70 +348,139 @@ impl Viewer {
         }
     }
 
-    /// Sampled field for the current parameters (empty while computing).
+    /// Bounding box of the nuclei (lower and upper corner in bohr).
+    fn bounds(&mut self) -> ([f32; 3], [f32; 3]) {
+        let mut lo = [f32::INFINITY; 3];
+        let mut hi = [f32::NEG_INFINITY; 3];
+        for (pos, _) in self.atom_positions() {
+            for k in 0..3 {
+                lo[k] = lo[k].min(pos[k]);
+                hi[k] = hi[k].max(pos[k]);
+            }
+        }
+        (lo, hi)
+    }
+
+    /// Run `f` with the scalar field for the current parameters.
+    fn with_field<R>(&self, f: impl FnOnce(&dyn Fn([f32; 3]) -> f32) -> R) -> R {
+        let p = self.params;
+        match self.system() {
+            None => {
+                let s = overlap(p.zeta, p.distance);
+                let (model, zeta, r) = (p.model, p.zeta, p.distance);
+                match p.mode {
+                    Mode::Density => f(&|x| density(model, zeta, r, s, x)),
+                    Mode::Difference => {
+                        f(&|x| density(model, zeta, r, s, x) - atomic_density(r, x))
+                    }
+                    Mode::Orbital => {
+                        let g = p.orbital == 0;
+                        f(&|x| sigma_orbital(g, zeta, r, s, x))
+                    }
+                }
+            }
+            Some(sys) => {
+                let orb = p.orbital.min(sys.orbital_count() - 1);
+                match p.mode {
+                    Mode::Density => f(&|x| sys.density(x)),
+                    Mode::Difference => f(&|x| sys.difference(x)),
+                    Mode::Orbital => f(&|x| sys.orbital(orb, x)),
+                }
+            }
+        }
+    }
+
+    /// Sampling grid for the current parameters; `None` while a
+    /// calculation is still running.
+    pub fn volume_grid(&mut self) -> Option<Grid> {
+        if !self.ready() {
+            return None;
+        }
+        let (lo, hi) = self.bounds();
+        Some(Grid::new(lo, hi, self.draft))
+    }
+
+    /// Sample the z layers `k0..k1` of the current field (a share of the
+    /// volume for one worker). Empty while a calculation is running.
+    ///
+    /// # Arguments
+    /// * `k0`, `k1` – half-open range of z layers of [`Viewer::volume_grid`].
+    pub fn compute_layers(&mut self, k0: usize, k1: usize) -> Vec<f32> {
+        let Some(grid) = self.volume_grid() else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(grid.layer_len() * k1.saturating_sub(k0));
+        self.with_field(|field| grid.fill_layers(field, k0, k1, &mut out));
+        out
+    }
+
+    /// True if the cached volume belongs to the current parameters.
+    pub fn volume_current(&self) -> bool {
+        let (p, draft, gen) = (self.params, self.draft, self.system_gen);
+        self.volume
+            .as_ref()
+            .is_some_and(|(vp, vd, vg, _)| *vp == p && *vd == draft && *vg == gen)
+    }
+
+    /// Install a volume assembled from layers (e.g. computed by workers)
+    /// for the current parameters. Returns false if the size does not match
+    /// the grid or a calculation is still running.
+    ///
+    /// # Arguments
+    /// * `data` – all values of [`Viewer::volume_grid`] in layer order.
+    pub fn set_volume_data(&mut self, data: Vec<f32>) -> bool {
+        let Some(grid) = self.volume_grid() else {
+            return false;
+        };
+        if data.len() != grid.len() {
+            return false;
+        }
+        let mut vol = Volume::from_data(&grid, data);
+        let lvls = render::levels(self.params.mode, self.diff_scale(&vol));
+        let pos = lvls
+            .iter()
+            .map(|l| l.value)
+            .filter(|v| *v > 0.0)
+            .fold(f32::INFINITY, f32::min);
+        let neg = lvls
+            .iter()
+            .map(|l| -l.value)
+            .filter(|v| *v > 0.0)
+            .fold(f32::INFINITY, f32::min);
+        vol.shrink_active_box(pos, neg);
+        self.volume = Some((self.params, self.draft, self.system_gen, vol));
+        true
+    }
+
+    /// Sampled field for the current parameters, built on demand (empty
+    /// while a calculation is running).
     pub fn volume(&mut self) -> &Volume {
         if !self.ready() {
             self.volume = Some((self.params, self.draft, u64::MAX, Volume::empty()));
-            return &self.volume.as_ref().unwrap().3;
-        }
-        let (p, draft, gen) = (self.params, self.draft, self.system_gen);
-        let stale = self
-            .volume
-            .as_ref()
-            .is_none_or(|(vp, vd, vg, _)| *vp != p || *vd != draft || *vg != gen);
-        if stale {
-            let atoms = self.atom_positions();
-            let mut lo = [f32::INFINITY; 3];
-            let mut hi = [f32::NEG_INFINITY; 3];
-            for (pos, _) in &atoms {
-                for k in 0..3 {
-                    lo[k] = lo[k].min(pos[k]);
-                    hi[k] = hi[k].max(pos[k]);
-                }
-            }
-            let mut vol = match self.system() {
-                None => {
-                    let s = overlap(p.zeta, p.distance);
-                    let (model, zeta, r) = (p.model, p.zeta, p.distance);
-                    let field: Box<dyn Fn([f32; 3]) -> f32> = match p.mode {
-                        Mode::Density => Box::new(move |x| density(model, zeta, r, s, x)),
-                        Mode::Difference => {
-                            Box::new(move |x| density(model, zeta, r, s, x) - atomic_density(r, x))
-                        }
-                        Mode::Orbital => {
-                            let g = p.orbital == 0;
-                            Box::new(move |x| sigma_orbital(g, zeta, r, s, x))
-                        }
-                    };
-                    Volume::build(field.as_ref(), lo, hi, draft)
-                }
-                Some(sys) => {
-                    let orb = p.orbital.min(sys.orbital_count() - 1);
-                    match p.mode {
-                        Mode::Density => Volume::build(&|x| sys.density(x), lo, hi, draft),
-                        Mode::Difference => Volume::build(&|x| sys.difference(x), lo, hi, draft),
-                        Mode::Orbital => Volume::build(&|x| sys.orbital(orb, x), lo, hi, draft),
-                    }
-                }
-            };
-            let lvls = render::levels(p.mode, self.diff_scale(&vol));
-            let pos = lvls
-                .iter()
-                .map(|l| l.value)
-                .filter(|v| *v > 0.0)
-                .fold(f32::INFINITY, f32::min);
-            let neg = lvls
-                .iter()
-                .map(|l| -l.value)
-                .filter(|v| *v > 0.0)
-                .fold(f32::INFINITY, f32::min);
-            vol.shrink_active_box(pos, neg);
-            self.volume = Some((p, draft, gen, vol));
+        } else if !self.volume_current() {
+            let grid = self.volume_grid().expect("ready");
+            let data = self.compute_layers(0, grid.n[2]);
+            self.set_volume_data(data);
         }
         &self.volume.as_ref().unwrap().3
     }
 
+    /// Render the whole frame; returns the RGBA framebuffer.
+    ///
+    /// # Arguments
+    /// * `block` – one ray per `block × block` pixels (1 = full quality).
     pub fn render(&mut self, block: usize) -> &[u8] {
+        self.render_rows(block, 0, self.height)
+    }
+
+    /// Render only the rows `y0..y1` into the framebuffer (one band of a
+    /// frame shared between workers); returns the whole framebuffer.
+    ///
+    /// # Arguments
+    /// * `block` – one ray per `block × block` pixels (1 = full quality).
+    /// * `y0`, `y1` – half-open range of rows; `y0` should be a multiple of
+    ///   `block` so bands fit together.
+    pub fn render_rows(&mut self, block: usize, y0: usize, y1: usize) -> &[u8] {
         let atoms = self.atoms();
         let mode = self.params.mode;
         self.volume();
@@ -379,8 +495,96 @@ impl Viewer {
             self.width,
             self.height,
             block,
+            (y0, y1),
         );
         &self.fb
+    }
+
+    /// Everything a second instance needs to draw the same picture apart
+    /// from the SCF result: parameters, camera and frame size
+    /// ([`STATE_LEN`] numbers).
+    pub fn export_state(&self) -> [f64; STATE_LEN] {
+        let p = &self.params;
+        let orbital = if p.orbital == usize::MAX {
+            -1.0
+        } else {
+            p.orbital as f64
+        };
+        [
+            p.molecule as f64,
+            p.mode.to_u32() as f64,
+            orbital,
+            p.model.to_u32() as f64,
+            p.distance as f64,
+            p.zeta as f64,
+            p.oh as f64,
+            p.angle_deg as f64,
+            self.draft as u8 as f64,
+            self.camera.yaw as f64,
+            self.camera.pitch as f64,
+            self.camera.distance as f64,
+            self.width as f64,
+            self.height as f64,
+        ]
+    }
+
+    /// Take over the state of another instance (see [`Viewer::export_state`]).
+    ///
+    /// # Arguments
+    /// * `s` – output of [`Viewer::export_state`].
+    pub fn import_state(&mut self, s: &[f64; STATE_LEN]) {
+        self.params = Params {
+            molecule: (s[0] as usize).min(MOLECULES.len() - 1),
+            mode: Mode::from_u32(s[1] as u32),
+            orbital: if s[2] < 0.0 {
+                usize::MAX
+            } else {
+                s[2] as usize
+            },
+            model: Model::from_u32(s[3] as u32),
+            distance: s[4] as f32,
+            zeta: s[5] as f32,
+            oh: s[6] as f32,
+            angle_deg: s[7] as f32,
+        };
+        self.draft = s[8] != 0.0;
+        self.camera = Camera {
+            yaw: s[9] as f32,
+            pitch: s[10] as f32,
+            distance: s[11] as f32,
+        };
+        let (w, h) = (s[12] as usize, s[13] as usize);
+        if (w, h) != (self.width, self.height) {
+            self.resize(w, h);
+        }
+    }
+
+    /// SCF result of the current molecule for another instance (see
+    /// [`System::export`]); `None` for H2 or while computing.
+    pub fn export_system(&self) -> Option<Vec<f64>> {
+        self.system().map(|s| s.export())
+    }
+
+    /// Use an SCF result computed by another instance for the current
+    /// molecule instead of computing it here. Returns false if it does not
+    /// fit.
+    ///
+    /// # Arguments
+    /// * `data` – output of [`Viewer::export_system`] for the same molecule.
+    pub fn import_system(&mut self, data: &[f64]) -> bool {
+        let Some(kind) = self.params.builtin() else {
+            return false;
+        };
+        match System::import(kind, data) {
+            Some(sys) => {
+                self.system = Some(sys);
+                self.job = None;
+                self.system_gen += 1;
+                self.resolve_orbital();
+                true
+            }
+            None => false,
+        }
     }
 }
 
@@ -393,18 +597,29 @@ fn with<R>(f: impl FnOnce(&mut Viewer) -> R) -> R {
 
 // ---------------------------------------------------------------- FFI ----
 
+/// Create (or recreate) the viewer.
+///
+/// # Arguments
+/// * `width`, `height` – framebuffer size in pixels.
 #[no_mangle]
 pub extern "C" fn mol_init(width: u32, height: u32) {
     *VIEWER.lock().unwrap() = Some(Viewer::new(width as usize, height as usize));
 }
 
 /// Resize the framebuffer; the next `mol_render` uses the new size.
+///
+/// # Arguments
+/// * `width`, `height` – new size in pixels.
 #[no_mangle]
 pub extern "C" fn mol_resize(width: u32, height: u32) {
     with(|v| v.resize(width as usize, height as usize));
 }
 
-/// Index into MOLECULES: 0 H2, 1 H2O, 2 NH3, 3 CH4, 4 C2H4, 5 H2CO, 6 C6H6
+/// Select the molecule; for all but H2 a Hartree-Fock calculation starts
+/// (advance it with `mol_compute_step`).
+///
+/// # Arguments
+/// * `index` – 0 H2, 1 H2O, 2 NH3, 3 CH4, 4 C2H4, 5 H2CO, 6 C6H6.
 #[no_mangle]
 pub extern "C" fn mol_set_molecule(index: u32) {
     with(|v| v.set_molecule(index as usize));
@@ -417,23 +632,34 @@ pub extern "C" fn mol_compute_step() -> f32 {
     with(|v| v.compute_step(STEP_BUDGET))
 }
 
+/// 1 if the current molecule can be drawn, 0 while a calculation runs.
 #[no_mangle]
 pub extern "C" fn mol_ready() -> u32 {
     with(|v| v.ready() as u32)
 }
 
-/// H2 only: 0 = Heitler-London, 1 = molecular orbital
+/// Choose the H2 model; resets distance and exponent to its optimum.
+///
+/// # Arguments
+/// * `model` – 0 = Heitler-London, 1 = molecular orbital.
 #[no_mangle]
 pub extern "C" fn mol_set_model(model: u32) {
     with(|v| v.set_model(Model::from_u32(model)));
 }
 
-/// 0 = density, 1 = difference density, 2 = orbital
+/// Choose the field shown.
+///
+/// # Arguments
+/// * `mode` – 0 = density, 1 = difference density, 2 = orbital.
 #[no_mangle]
 pub extern "C" fn mol_set_mode(mode: u32) {
     with(|v| v.params.mode = Mode::from_u32(mode));
 }
 
+/// Choose the orbital shown in orbital mode.
+///
+/// # Arguments
+/// * `index` – orbital index, 0 = lowest energy; clamped to the count.
 #[no_mangle]
 pub extern "C" fn mol_set_orbital(index: u32) {
     with(|v| {
@@ -442,54 +668,76 @@ pub extern "C" fn mol_set_orbital(index: u32) {
     });
 }
 
+/// H2: set the internuclear distance.
+///
+/// # Arguments
+/// * `bohr` – distance in bohr, clamped to 0.4..8.
 #[no_mangle]
 pub extern "C" fn mol_set_distance(bohr: f32) {
     with(|v| v.params.distance = bohr.clamp(0.4, 8.0));
 }
 
+/// H2: set the orbital exponent.
+///
+/// # Arguments
+/// * `zeta` – exponent ζ, clamped to 0.5..2.
 #[no_mangle]
 pub extern "C" fn mol_set_zeta(zeta: f32) {
     with(|v| v.params.zeta = zeta.clamp(0.5, 2.0));
 }
 
-/// H2O: O-H bond length in bohr
+/// H2O: set the O–H bond length (starts a new, fast calculation).
+///
+/// # Arguments
+/// * `bohr` – bond length in bohr, clamped to 1.2..3.5.
 #[no_mangle]
 pub extern "C" fn mol_set_oh(bohr: f32) {
     with(|v| v.params.oh = bohr.clamp(1.2, 3.5));
 }
 
-/// H2O: H-O-H angle in degrees
+/// H2O: set the H–O–H angle (starts a new, fast calculation).
+///
+/// # Arguments
+/// * `deg` – angle in degrees, clamped to 60..180.
 #[no_mangle]
 pub extern "C" fn mol_set_angle(deg: f32) {
     with(|v| v.params.angle_deg = deg.clamp(60.0, 180.0));
 }
 
-/// 1 = use a coarse grid (while a slider moves), 0 = full resolution.
+/// Switch between the coarse draft grid and the full grid.
+///
+/// # Arguments
+/// * `on` – 1 = coarse grid (while a slider moves), 0 = full resolution.
 #[no_mangle]
 pub extern "C" fn mol_set_draft(on: u32) {
     with(|v| v.draft = on != 0);
 }
 
+/// H2: internuclear distance in bohr.
 #[no_mangle]
 pub extern "C" fn mol_distance() -> f32 {
     with(|v| v.params.distance)
 }
 
+/// H2: orbital exponent.
 #[no_mangle]
 pub extern "C" fn mol_zeta() -> f32 {
     with(|v| v.params.zeta)
 }
 
+/// H2O: O–H bond length in bohr.
 #[no_mangle]
 pub extern "C" fn mol_oh() -> f32 {
     with(|v| v.params.oh)
 }
 
+/// H2O: H–O–H angle in degrees.
 #[no_mangle]
 pub extern "C" fn mol_angle() -> f32 {
     with(|v| v.params.angle_deg)
 }
 
+/// Index of the orbital shown in orbital mode.
 #[no_mangle]
 pub extern "C" fn mol_orbital() -> u32 {
     with(|v| v.params.orbital as u32)
@@ -503,6 +751,7 @@ pub extern "C" fn mol_overlap() -> f32 {
 
 /// Check value: integral of the displayed field over the grid (electron
 /// count for the density, ~0 for the difference) or of psi² in orbital mode.
+/// Builds the volume if it is not current (see `mol_volume_current`).
 #[no_mangle]
 pub extern "C" fn mol_integral() -> f32 {
     with(|v| {
@@ -527,6 +776,9 @@ pub extern "C" fn mol_orbital_count() -> u32 {
 
 /// Label code: species * 256 + running number (species 0 a1, 1 b1, 2 b2,
 /// 3 sigma_g, 4 sigma_u, 5 sigma, 6 pi, 7 none).
+///
+/// # Arguments
+/// * `i` – orbital index, 0 = lowest energy.
 #[no_mangle]
 pub extern "C" fn mol_orbital_label(i: u32) -> u32 {
     with(|v| {
@@ -542,6 +794,9 @@ pub extern "C" fn mol_occupied_count() -> u32 {
 }
 
 /// Orbital energy in hartree (Hartree-Fock molecules only, else NaN).
+///
+/// # Arguments
+/// * `i` – orbital index, 0 = lowest energy.
 #[no_mangle]
 pub extern "C" fn mol_orbital_energy(i: u32) -> f64 {
     with(|v| {
@@ -562,27 +817,182 @@ pub extern "C" fn mol_basis_size() -> u32 {
     with(|v| v.system().map_or(0, |s| s.orbital_count() as u32))
 }
 
-/// Rotate by pointer movement in pixels.
+/// Rotate the camera by a pointer movement.
+///
+/// # Arguments
+/// * `dx`, `dy` – pointer movement in pixels (0.01 rad per pixel).
 #[no_mangle]
 pub extern "C" fn mol_rotate(dx: f32, dy: f32) {
     with(|v| v.camera.rotate(-dx * 0.01, dy * 0.01));
 }
 
+/// Zoom the camera.
+///
+/// # Arguments
+/// * `factor` – multiplies the camera distance (< 1 zooms in).
 #[no_mangle]
 pub extern "C" fn mol_zoom(factor: f32) {
     with(|v| v.camera.zoom(factor));
 }
 
+/// Reset the camera to fit the molecule.
 #[no_mangle]
 pub extern "C" fn mol_reset_view() {
     with(|v| v.reset_view());
 }
 
 /// Render a frame and return a pointer to the RGBA framebuffer in linear
-/// memory. `block` = 1 for full quality, 2-4 for a fast preview.
+/// memory (`width * height * 4` bytes).
+///
+/// # Arguments
+/// * `block` – one ray per `block × block` pixels: 1 = full quality, 2–3
+///   for fast previews while dragging.
 #[no_mangle]
 pub extern "C" fn mol_render(block: u32) -> *const u8 {
     with(|v| v.render(block as usize).as_ptr())
+}
+
+// ------------------------------------------------ sharing between workers ----
+//
+// The browser can split a frame between several instances of this module
+// (Web Workers). Each instance stays single-threaded; the page copies the
+// state, the SCF result and the volume between them. Pointers returned below
+// stay valid until the next call that touches the same buffer.
+
+/// Render the rows `y0..y1` and return a pointer to the whole RGBA
+/// framebuffer; only those rows are updated.
+///
+/// # Arguments
+/// * `block` – one ray per `block × block` pixels (1 = full quality).
+/// * `y0`, `y1` – half-open range of rows; `y0` a multiple of `block`.
+#[no_mangle]
+pub extern "C" fn mol_render_rows(block: u32, y0: u32, y1: u32) -> *const u8 {
+    with(|v| {
+        v.render_rows(block as usize, y0 as usize, y1 as usize)
+            .as_ptr()
+    })
+}
+
+/// Number of values in the state vector (see `mol_state_export`).
+#[no_mangle]
+pub extern "C" fn mol_state_len() -> u32 {
+    STATE_LEN as u32
+}
+
+/// Write the state (parameters, camera, frame size) to the f64 exchange
+/// buffer; read it via `mol_f64_buffer`. Returns the number of values.
+#[no_mangle]
+pub extern "C" fn mol_state_export() -> u32 {
+    with(|v| {
+        v.f64_buf = v.export_state().to_vec();
+        STATE_LEN as u32
+    })
+}
+
+/// Apply a state written to the f64 exchange buffer (`mol_f64_reserve`
+/// with `mol_state_len()` values). Returns 1 on success.
+#[no_mangle]
+pub extern "C" fn mol_state_import() -> u32 {
+    with(|v| match <[f64; STATE_LEN]>::try_from(&v.f64_buf[..]) {
+        Ok(state) => {
+            v.import_state(&state);
+            1
+        }
+        Err(_) => 0,
+    })
+}
+
+/// Write the SCF result of the current molecule to the f64 exchange buffer.
+/// Returns the number of values, 0 for H2 or while computing.
+#[no_mangle]
+pub extern "C" fn mol_system_export() -> u32 {
+    with(|v| {
+        v.f64_buf = v.export_system().unwrap_or_default();
+        v.f64_buf.len() as u32
+    })
+}
+
+/// Use the SCF result written to the f64 exchange buffer for the current
+/// molecule. Returns 1 on success, 0 if it does not fit.
+#[no_mangle]
+pub extern "C" fn mol_system_import() -> u32 {
+    with(|v| {
+        let data = std::mem::take(&mut v.f64_buf);
+        v.import_system(&data) as u32
+    })
+}
+
+/// Resize the f64 exchange buffer and return a pointer for writing into it.
+///
+/// # Arguments
+/// * `len` – number of f64 values the caller will write.
+#[no_mangle]
+pub extern "C" fn mol_f64_reserve(len: u32) -> *mut f64 {
+    with(|v| {
+        v.f64_buf = vec![0.0; len as usize];
+        v.f64_buf.as_mut_ptr()
+    })
+}
+
+/// Pointer to the f64 exchange buffer (after `mol_state_export` or
+/// `mol_system_export`).
+#[no_mangle]
+pub extern "C" fn mol_f64_buffer() -> *const f64 {
+    with(|v| v.f64_buf.as_ptr())
+}
+
+/// Number of z layers of the volume for the current parameters
+/// (0 while a calculation is running).
+#[no_mangle]
+pub extern "C" fn mol_volume_layers() -> u32 {
+    with(|v| v.volume_grid().map_or(0, |g| g.n[2] as u32))
+}
+
+/// Number of values per z layer (`nx * ny`).
+#[no_mangle]
+pub extern "C" fn mol_volume_layer_len() -> u32 {
+    with(|v| v.volume_grid().map_or(0, |g| g.layer_len() as u32))
+}
+
+/// Sample the z layers `k0..k1` into the f32 exchange buffer and return a
+/// pointer to it (`(k1 - k0) * mol_volume_layer_len()` values).
+///
+/// # Arguments
+/// * `k0`, `k1` – half-open range of z layers.
+#[no_mangle]
+pub extern "C" fn mol_volume_compute(k0: u32, k1: u32) -> *const f32 {
+    with(|v| {
+        v.f32_buf = v.compute_layers(k0 as usize, k1 as usize);
+        v.f32_buf.as_ptr()
+    })
+}
+
+/// Resize the f32 exchange buffer to the whole volume and return a pointer
+/// for writing the assembled layers into it (then call `mol_volume_commit`).
+#[no_mangle]
+pub extern "C" fn mol_volume_reserve() -> *mut f32 {
+    with(|v| {
+        let len = v.volume_grid().map_or(0, |g| g.len());
+        v.f32_buf = vec![0.0; len];
+        v.f32_buf.as_mut_ptr()
+    })
+}
+
+/// Install the volume written via `mol_volume_reserve` for the current
+/// parameters. Returns 1 on success.
+#[no_mangle]
+pub extern "C" fn mol_volume_commit() -> u32 {
+    with(|v| {
+        let data = std::mem::take(&mut v.f32_buf);
+        v.set_volume_data(data) as u32
+    })
+}
+
+/// 1 if the cached volume belongs to the current parameters (no rebuild
+/// needed before rendering), else 0.
+#[no_mangle]
+pub extern "C" fn mol_volume_current() -> u32 {
+    with(|v| v.volume_current() as u32)
 }
 
 #[cfg(test)]
@@ -642,6 +1052,75 @@ mod tests {
                 .count();
             assert!(lit > w * h / 20, "{w}x{h}: {lit}");
         }
+    }
+
+    /// Split work the way the browser does, but with threads and separate
+    /// viewers here: the result must equal the serial picture exactly.
+    #[test]
+    fn shared_work_equals_serial() {
+        for (mol, mode) in [
+            (0, Mode::Difference),
+            (1, Mode::Orbital),
+            (4, Mode::Density),
+        ] {
+            let mut main = Viewer::new(90, 70);
+            main.set_molecule(mol);
+            main.params.mode = mode;
+            main.camera.rotate(0.4, 0.2);
+            main.compute_all();
+            let serial = main.render(1).to_vec();
+            let integral = main.volume().integral;
+
+            let state = main.export_state();
+            let system = main.export_system();
+            let grid = main.volume_grid().unwrap();
+            let nz = grid.n[2];
+            let make_worker = || {
+                let mut w = Viewer::new(1, 1);
+                w.import_state(&state);
+                if let Some(sys) = &system {
+                    assert!(w.import_system(sys));
+                }
+                w
+            };
+            // Volume layers in uneven chunks on three threads
+            let chunks = [(0, nz / 3), (nz / 3, nz / 3 + 1), (nz / 3 + 1, nz)];
+            let parts: Vec<Vec<f32>> = std::thread::scope(|sc| {
+                let hs: Vec<_> = chunks
+                    .iter()
+                    .map(|&(k0, k1)| sc.spawn(move || make_worker().compute_layers(k0, k1)))
+                    .collect();
+                hs.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+            let data: Vec<f32> = parts.concat();
+
+            // Rows in bands on separate viewers that received the volume
+            let mut frame = vec![0u8; 90 * 70 * 4];
+            for (y0, y1) in [(0, 18), (18, 19), (19, 70)] {
+                let mut w = make_worker();
+                assert!(w.set_volume_data(data.clone()));
+                let fb = w.render_rows(1, y0, y1);
+                frame[y0 * 90 * 4..y1 * 90 * 4].copy_from_slice(&fb[y0 * 90 * 4..y1 * 90 * 4]);
+            }
+            assert!(frame == serial, "{}: frames differ", MOLECULES[mol]);
+
+            // The main viewer accepts the assembled volume without rebuilding
+            assert!(main.set_volume_data(data));
+            assert_eq!(main.volume().integral, integral);
+        }
+    }
+
+    #[test]
+    fn block_bands_fit_together() {
+        let mut v = Viewer::new(64, 50);
+        let serial = v.render(3).to_vec();
+        let mut frame = vec![0u8; 64 * 50 * 4];
+        for (y0, y1) in [(0, 12), (12, 13), (13, 50)] {
+            let fb = v.render_rows(3, y0, y1);
+            let a = y0 / 3 * 3;
+            frame[a * 64 * 4..y1 * 64 * 4].copy_from_slice(&fb[a * 64 * 4..y1 * 64 * 4]);
+        }
+        assert!(frame == serial);
     }
 
     #[test]

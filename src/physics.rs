@@ -14,11 +14,23 @@ pub enum Model {
 }
 
 impl Model {
+    /// Decode the model number used by the FFI.
+    ///
+    /// # Arguments
+    /// * `v` – 1 = molecular orbital, anything else = Heitler-London.
     pub fn from_u32(v: u32) -> Self {
         if v == 1 {
             Model::MolecularOrbital
         } else {
             Model::HeitlerLondon
+        }
+    }
+
+    /// Model number used by the FFI (inverse of [`Model::from_u32`]).
+    pub fn to_u32(self) -> u32 {
+        match self {
+            Model::HeitlerLondon => 0,
+            Model::MolecularOrbital => 1,
         }
     }
 
@@ -40,13 +52,21 @@ impl Model {
     }
 }
 
-/// Normalised 1s orbital with exponent `zeta` for squared distance `d2`.
+/// Normalised Slater 1s orbital sqrt(ζ³/π) exp(-ζ r).
+///
+/// # Arguments
+/// * `d2` – squared distance from the nucleus in bohr².
+/// * `zeta` – orbital exponent ζ (effective nuclear charge).
 #[inline]
 pub fn orbital_1s(d2: f32, zeta: f32) -> f32 {
     (zeta * zeta * zeta / PI).sqrt() * (-zeta * d2.sqrt()).exp()
 }
 
-/// Overlap integral S of two 1s orbitals at distance `r`.
+/// Overlap integral S of two 1s orbitals.
+///
+/// # Arguments
+/// * `zeta` – orbital exponent of both orbitals.
+/// * `r` – distance between the nuclei in bohr.
 pub fn overlap(zeta: f32, r: f32) -> f32 {
     let w = zeta * r;
     (-w).exp() * (1.0 + w + w * w / 3.0)
@@ -61,6 +81,14 @@ fn squared_distances(p: [f32; 3], r: f32) -> (f32, f32) {
 }
 
 /// One-particle density rho(p), normalised to 2 electrons.
+///
+/// # Arguments
+/// * `model` – Heitler-London or molecular orbital wave function.
+/// * `zeta` – orbital exponent.
+/// * `r` – internuclear distance in bohr (nuclei at x = ±r/2).
+/// * `s` – overlap integral for `zeta` and `r` (see [`overlap`]; passed in
+///   so it is computed once per grid, not per point).
+/// * `p` – position in bohr.
 pub fn density(model: Model, zeta: f32, r: f32, s: f32, p: [f32; 3]) -> f32 {
     let (da, db) = squared_distances(p, r);
     let a = orbital_1s(da, zeta);
@@ -72,6 +100,13 @@ pub fn density(model: Model, zeta: f32, r: f32, s: f32, p: [f32; 3]) -> f32 {
 }
 
 /// LCAO orbitals sigma_g = (a+b)/sqrt(2(1+S)) and sigma_u = (a-b)/sqrt(2(1-S)).
+///
+/// # Arguments
+/// * `gerade` – true for the bonding sigma_g, false for the antibonding sigma_u.
+/// * `zeta` – orbital exponent.
+/// * `r` – internuclear distance in bohr.
+/// * `s` – overlap integral for `zeta` and `r`.
+/// * `p` – position in bohr.
 pub fn sigma_orbital(gerade: bool, zeta: f32, r: f32, s: f32, p: [f32; 3]) -> f32 {
     let (da, db) = squared_distances(p, r);
     let a = orbital_1s(da, zeta);
@@ -84,6 +119,10 @@ pub fn sigma_orbital(gerade: bool, zeta: f32, r: f32, s: f32, p: [f32; 3]) -> f3
 }
 
 /// Density of two free hydrogen atoms (zeta = 1) at the nuclear positions.
+///
+/// # Arguments
+/// * `r` – internuclear distance in bohr.
+/// * `p` – position in bohr.
 pub fn atomic_density(r: f32, p: [f32; 3]) -> f32 {
     let (da, db) = squared_distances(p, r);
     let a = orbital_1s(da, 1.0);

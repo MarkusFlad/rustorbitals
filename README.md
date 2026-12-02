@@ -91,10 +91,36 @@ Bindungswinkel live verändern.
   bei großen Molekülen auf 1,6 Mio. Punkte begrenzt),
   trilineare Interpolation, Gradient, Bounding-Box für Empty-Space-Skipping
 - `src/render.rs` – Raymarcher: geschachtelte, beleuchtete, transparente
-  Isoflächen und Kerne, Front-to-Back-Compositing
+  Isoflächen und Kerne, Front-to-Back-Compositing; ausführlich beschrieben
+  in [docs/RAYMARCHING.md](docs/RAYMARCHING.md)
 - `src/lib.rs` – Zustand, Caching (SCF und Gitter) und FFI
 - `src/bin/preview.rs` – native Vorschau als PPM mit Zeitmessung
-- `www/` – `index.html` und `main.js`
+- `www/` – `index.html`, `main.js` und `worker.js`
+
+Die Bibliothek ist mit `#![warn(missing_docs)]` vollständig dokumentiert;
+jede öffentliche Funktion beschreibt ihre Argumente (`cargo doc --open`).
+
+## Mehrere Kerne
+
+Im Browser teilen sich Web Worker die Arbeit: Jeder Worker hat eine eigene
+Instanz des WebAssembly-Moduls. `main.js` übergibt ihnen den Zustand der
+Ansicht und das Hartree-Fock-Ergebnis, lässt sie das Volumen in Schichten
+berechnen, setzt die Schichten zusammen, verteilt das fertige Volumen und lässt
+dann jeden Worker Streifen von Bildzeilen zeichnen. Die Aufgaben kommen aus
+einer gemeinsamen Warteschlange, so bleiben auch die unterschiedlich schnellen
+Kerne eines Handys ausgelastet. Die Auswahl „Cores“ schaltet zwischen allen
+Kernen (bis zu 8) und einem Kern um.
+
+Der Rust-Code selbst bleibt single-threaded und ohne browserspezifische Teile:
+Er bietet nur Funktionen für Teilaufgaben (`Viewer::compute_layers`,
+`Viewer::render_rows`, `Viewer::export_state`/`import_state`,
+`Viewer::export_system`/`import_system`). Das funktioniert ohne
+`SharedArrayBuffer` und damit ohne besondere Server-Header auf GitHub Pages,
+und es hält den Weg zu einer DOS-Version offen, auf der man die Aufteilung
+einfach weglässt. Ein Test (`shared_work_equals_serial`) teilt die Arbeit nativ
+mit Threads auf getrennte Viewer auf und prüft, dass das Bild Byte für Byte dem
+seriellen gleicht; der WASM-Smoke-Test prüft dasselbe mit zwei Instanzen des
+echten Moduls.
 - `tests/wasm_smoke.mjs` – Node-Test des WASM-Moduls (alle Moleküle, Energien, Bilder)
 - `tools/screenshots.py` – erzeugt die Screenshots in `docs/screenshots/`
 - `.github/workflows/ci.yml` – CI und Deployment auf GitHub Pages
@@ -124,8 +150,9 @@ Request:
   ein nativer Render aller Moleküle (Bilder als Artefakt `native-frames`)
 - **WebAssembly:** Build für `wasm32-unknown-unknown`, Smoke-Test in Node
   (lädt das Modul ohne Imports wie die Webseite, rechnet alle Moleküle und
-  vergleicht die Energien mit den STO-3G-Literaturwerten), Syntaxcheck von
-  `main.js`, Zusammenstellen der Seite
+  vergleicht die Energien mit den STO-3G-Literaturwerten, prüft außerdem die
+  Aufteilung auf zwei Instanzen gegen das serielle Bild), Syntaxcheck von
+  `main.js` und `worker.js`, Zusammenstellen der Seite
 
 Bei einem Push auf den Default-Branch wird die Seite mit dem frisch gebauten
 `rustorbitals.wasm` auf GitHub Pages veröffentlicht. Die `.wasm`-Datei wird nicht

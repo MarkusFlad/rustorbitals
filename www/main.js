@@ -1,5 +1,11 @@
-// Minimal glue: load the wasm module, copy its framebuffer to the canvas and
-// forward input. All physics, quantum chemistry and rendering live in Rust.
+// Glue: load the wasm module, copy its framebuffer to the canvas and forward
+// input. All physics, quantum chemistry and rendering live in Rust.
+//
+// Frames can be shared between Web Workers (worker.js), each running its own
+// single-threaded instance of the module: the volume is computed in bands of
+// z layers, assembled here and handed to every worker, then each worker draws
+// bands of rows. The main thread keeps one instance for the UI state, the
+// Hartree-Fock calculation and as a serial fallback.
 "use strict";
 
 // Render resolution follows the canvas size, capped so a frame stays fast
@@ -10,22 +16,143 @@ const BOHR_IN_ANGSTROM = 0.529177;
 const $ = (id) => document.getElementById(id);
 const SPECIES = ["a₁", "b₁", "b₂", "σg", "σu*", "σ", "π", ""];
 
-async function loadWasm(url) {
+async function compileWasm(url) {
   try {
-    return (await WebAssembly.instantiateStreaming(fetch(url), {})).instance;
+    return await WebAssembly.compileStreaming(fetch(url));
   } catch {
     // Fallback for servers that do not send application/wasm
-    const bytes = await (await fetch(url)).arrayBuffer();
-    return (await WebAssembly.instantiate(bytes, {})).instance;
+    return await WebAssembly.compile(await (await fetch(url)).arrayBuffer());
   }
 }
 
-loadWasm("rustorbitals.wasm").then((instance) => {
+// A set of workers that take tasks one at a time from a shared queue, so
+// fast and slow cores (phones) both stay busy.
+class Pool {
+  constructor(module, size) {
+    this.module = module;
+    this.workers = [];
+    this.size = size;
+    this.handler = null;
+  }
+
+  async start() {
+    const ready = [];
+    for (let i = 0; i < this.size; i++) {
+      const w = new Worker("worker.js");
+      ready.push(new Promise((resolve, reject) => {
+        w.onmessage = (e) => (e.data.type === "ready" ? resolve() : reject(e.data));
+        w.onerror = reject;
+      }));
+      w.postMessage({ type: "init", module: this.module });
+      this.workers.push(w);
+    }
+    await Promise.all(ready);
+    for (const w of this.workers) {
+      w.onmessage = (e) => this.handler && this.handler(w, e.data);
+    }
+  }
+
+  broadcast(msg) {
+    for (const w of this.workers) w.postMessage(msg);
+  }
+
+  // Run all tasks; `onResult(task, reply)` is called for each reply.
+  run(tasks, onResult) {
+    return new Promise((resolve, reject) => {
+      if (tasks.length === 0) return resolve();
+      let next = 0, done = 0;
+      const give = (w) => {
+        if (next < tasks.length) {
+          w.task = tasks[next++];
+          w.postMessage(w.task);
+        }
+      };
+      this.handler = (w, reply) => {
+        onResult(w.task, reply);
+        if (++done === tasks.length) resolve();
+        else give(w);
+      };
+      for (const w of this.workers) {
+        w.onerror = (err) => reject(err);
+        give(w);
+      }
+    });
+  }
+}
+
+compileWasm("rustorbitals.wasm").then(async (module) => {
+  const instance = await WebAssembly.instantiate(module, {});
   const x = instance.exports;
   const canvas = $("view");
   const ctx = canvas.getContext("2d");
   x.mol_init(W, H);
   let molecule = 0; // index: 0 H2, 1 H2O, 2 NH3, 3 CH4, 4 C2H4, 5 H2CO, 6 C6H6
+
+  // --- workers: as many as there are cores (up to 8); "Cores" can turn
+  // them off. Without workers everything runs on this thread.
+  const cores = Math.min(8, navigator.hardwareConcurrency || 1);
+  let pool = null, useWorkers = true, systemDirty = true;
+  try { useWorkers = localStorage.getItem("rustorbitals.cores") !== "1"; } catch {}
+  $("cores").options[0].text = `All (${cores})`;
+  $("cores").value = useWorkers ? "all" : "1";
+  $("cores").onchange = (e) => {
+    useWorkers = e.target.value !== "1";
+    try { localStorage.setItem("rustorbitals.cores", useWorkers ? "all" : "1"); } catch {}
+    redraw();
+  };
+  if (cores > 1 && typeof Worker !== "undefined") {
+    const p = new Pool(module, cores);
+    p.start().then(() => { pool = p; redraw(); })
+      .catch((err) => console.warn("workers unavailable, rendering on one core:", err));
+  }
+  const parallel = () => pool !== null && useWorkers;
+
+  // Hand the viewer state (and a new Hartree-Fock result) to all workers
+  function syncWorkers() {
+    // Always take the pointer before creating a view: calls may grow memory
+    const n = x.mol_state_export();
+    let ptr = x.mol_f64_buffer();
+    pool.broadcast({ type: "state", data: new Float64Array(x.memory.buffer, ptr, n).slice() });
+    if (systemDirty) {
+      const len = x.mol_system_export();
+      ptr = x.mol_f64_buffer();
+      if (len > 0) {
+        pool.broadcast({ type: "system", data: new Float64Array(x.memory.buffer, ptr, len).slice() });
+      }
+      systemDirty = false;
+    }
+  }
+
+  // Volume in bands of layers on the workers, assembled here and installed
+  // in this instance (for statistics) and in every worker (for drawing)
+  async function buildVolume() {
+    const nz = x.mol_volume_layers(), layer = x.mol_volume_layer_len();
+    const full = new Float32Array(nz * layer);
+    const step = Math.max(1, Math.ceil(nz / (pool.size * 4)));
+    const tasks = [];
+    for (let k0 = 0; k0 < nz; k0 += step) tasks.push({ type: "layers", k0, k1: Math.min(nz, k0 + step) });
+    await pool.run(tasks, (task, reply) => full.set(reply.data, task.k0 * layer));
+    const ptr = x.mol_volume_reserve();
+    new Float32Array(x.memory.buffer, ptr, full.length).set(full);
+    x.mol_volume_commit();
+    pool.broadcast({ type: "volume", data: full });
+  }
+
+  let frameBuf = null;
+  async function parallelFrame(block) {
+    syncWorkers();
+    if (!x.mol_volume_current()) await buildVolume();
+    if (!frameBuf || frameBuf.length !== W * H * 4) frameBuf = new Uint8ClampedArray(W * H * 4);
+    // Bands are multiples of 6 rows so they fit block sizes 1, 2 and 3
+    const band = Math.max(6, Math.ceil(H / (pool.size * 3) / 6) * 6);
+    const tasks = [];
+    for (let y0 = 0; y0 < H; y0 += band) {
+      tasks.push({ type: "rows", block, y0, y1: Math.min(H, y0 + band), width: W });
+    }
+    const [w, h] = [W, H];
+    await pool.run(tasks, (task, reply) => frameBuf.set(reply.data, task.y0 * w * 4));
+    if (w === W && h === H) ctx.putImageData(new ImageData(frameBuf, W, H), 0, 0);
+  }
 
   // --- rendering: fast block preview while interacting, full frame when idle
   let frameQueued = false, idleTimer = 0;
@@ -34,6 +161,28 @@ loadWasm("rustorbitals.wasm").then((instance) => {
     // Re-create the view each time: wasm memory may have grown
     const pixels = new Uint8ClampedArray(x.memory.buffer, ptr, W * H * 4);
     ctx.putImageData(new ImageData(pixels, W, H), 0, 0);
+  }
+
+  // One frame at a time; a request during a frame replaces older ones
+  let busy = false, queued = 0;
+  async function requestFrame(block) {
+    queued = block;
+    if (busy) return;
+    busy = true;
+    while (queued) {
+      const b = queued;
+      queued = 0;
+      try {
+        if (parallel() && x.mol_ready()) await parallelFrame(b);
+        else blit(b);
+      } catch (err) {
+        console.warn("worker frame failed, falling back to one core:", err);
+        pool = null;
+        blit(b);
+      }
+      showStats();
+    }
+    busy = false;
   }
   // Pixel block size while interacting (3 = 1/3 resolution ... 1 = full);
   // remembered per browser where storage is available
@@ -49,11 +198,11 @@ loadWasm("rustorbitals.wasm").then((instance) => {
   function redraw() {
     if (!frameQueued) {
       frameQueued = true;
-      requestAnimationFrame(() => { frameQueued = false; blit(dragBlock); });
+      requestAnimationFrame(() => { frameQueued = false; requestFrame(dragBlock); });
     }
     clearTimeout(idleTimer);
     // The full frame after interaction is only needed for reduced previews
-    if (dragBlock > 1) idleTimer = setTimeout(() => blit(1), 180);
+    if (dragBlock > 1) idleTimer = setTimeout(() => requestFrame(1), 180);
   }
 
   // --- follow the size of the view area
@@ -97,6 +246,7 @@ loadWasm("rustorbitals.wasm").then((instance) => {
       setTimeout(pump, 0);
     } else {
       computing = false;
+      systemDirty = true;
       $("progress").classList.add("hidden");
       syncControls();
       redraw();
@@ -137,8 +287,6 @@ loadWasm("rustorbitals.wasm").then((instance) => {
       $("legend").innerHTML = legends[mode];
       return;
     }
-    const check = mode === 2 ? `∫ψ² dV = ${x.mol_integral().toFixed(3)}`
-                             : `∫ field dV = ${x.mol_integral().toFixed(3)}`;
     if (molecule === 0) {
       const r = x.mol_distance(), z = x.mol_zeta();
       $("distance").value = r;
@@ -147,8 +295,7 @@ loadWasm("rustorbitals.wasm").then((instance) => {
       $("zeta-value").textContent = z.toFixed(3);
       $("method").textContent = (+$("model").value === 0 ? "Heitler-London" : "LCAO-MO") +
         " with Slater 1s orbitals" + (mode === 2 ? " (orbitals shown as LCAO σg/σu*)" : "");
-      $("stats").textContent =
-        `R = ${(r * BOHR_IN_ANGSTROM).toFixed(3)} Å · overlap S = ${x.mol_overlap().toFixed(3)} · ${check}`;
+      statsPrefix = `R = ${(r * BOHR_IN_ANGSTROM).toFixed(3)} Å · overlap S = ${x.mol_overlap().toFixed(3)}`;
     } else {
       if (molecule === 1) {
         const oh = x.mol_oh(), a = x.mol_angle();
@@ -159,10 +306,23 @@ loadWasm("rustorbitals.wasm").then((instance) => {
       }
       $("method").textContent = `Hartree-Fock (RHF/STO-3G, ${x.mol_basis_size()} basis functions): ` +
         `E = ${x.mol_total_energy().toFixed(5)} Eₕ`;
-      $("stats").textContent = `${x.mol_occupied_count() * 2} electrons · ${check}`;
+      statsPrefix = `${x.mol_occupied_count() * 2} electrons`;
     }
     if (mode === 2) fillOrbitals();
     $("legend").innerHTML = legends[mode];
+    showStats();
+  }
+
+  // The check value needs the volume; it is shown once a frame has built it
+  // (asking for it earlier would build the volume here on one core)
+  let statsPrefix = "";
+  function showStats() {
+    if (!x.mol_ready()) return;
+    let check = "…";
+    if (x.mol_volume_current()) {
+      check = (+$("mode").value === 2 ? "∫ψ² dV = " : "∫ field dV = ") + x.mol_integral().toFixed(3);
+    }
+    $("stats").textContent = `${statsPrefix} · ${check}`;
   }
 
   const update = (fn) => (e) => { fn(e); compute(); syncControls(); redraw(); };
@@ -222,7 +382,7 @@ loadWasm("rustorbitals.wasm").then((instance) => {
 
   fitCanvas();
   syncControls();
-  blit(1);
+  requestFrame(1);
 }).catch((err) => {
   document.body.insertAdjacentHTML("beforeend",
     `<p style="color:#f88">Could not load rustorbitals.wasm: ${err}</p>`);

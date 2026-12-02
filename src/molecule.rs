@@ -6,8 +6,11 @@ use crate::eri::{EriJob, Shell};
 use crate::gaussian::{overlap, Basis, P3};
 use crate::scf::{nuclear_repulsion, one_electron, scf, Mat, Nucleus, ScfResult};
 
+/// Bohr per ångström (conversion factor for geometries given in Å).
 pub const ANGSTROM: f64 = 1.0 / 0.529177;
-pub const WATER_OH_BOHR: f32 = 1.8088; // 0.9572 Angstrom
+/// Experimental O–H bond length of water in bohr (0.9572 Å).
+pub const WATER_OH_BOHR: f32 = 1.8088;
+/// Experimental H–O–H angle of water in degrees.
 pub const WATER_ANGLE_DEG: f32 = 104.52;
 
 // --------------------------------------------------------- geometries ----
@@ -15,16 +18,30 @@ pub const WATER_ANGLE_DEG: f32 = 104.52;
 /// Built-in molecules computed with Hartree-Fock (H2 uses Slater models).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Builtin {
-    Water { oh: f32, angle_deg: f32 },
+    /// H2O with adjustable geometry
+    Water {
+        /// O–H bond length in bohr
+        oh: f32,
+        /// H–O–H angle in degrees
+        angle_deg: f32,
+    },
+    /// NH3
     Ammonia,
+    /// CH4
     Methane,
+    /// C2H4
     Ethylene,
+    /// H2CO
     Formaldehyde,
+    /// C6H6
     Benzene,
 }
 
+/// One atom of a geometry.
 pub struct AtomSpec {
+    /// Nuclear charge (element number)
     pub z: u32,
+    /// Position in bohr
     pub pos: P3,
 }
 
@@ -36,7 +53,7 @@ fn atom(z: u32, x: f64, y: f64, zc: f64) -> AtomSpec {
 }
 
 impl Builtin {
-    /// Geometry in bohr, centred at the origin. Planar molecules lie in the
+    /// Geometry in bohr, centred at the origin (the camera orbits it). Planar molecules lie in the
     /// xy plane (so pi orbitals point up), water in the xz plane.
     pub fn atoms(self) -> Vec<AtomSpec> {
         let mut atoms = match self {
@@ -131,6 +148,7 @@ impl Builtin {
         atoms
     }
 
+    /// True for the planar molecules, which lie in the xy plane.
     pub fn planar_xy(self) -> bool {
         matches!(
             self,
@@ -180,12 +198,19 @@ fn sto3g_shells(z: u32, c: P3) -> Vec<Shell> {
 /// Symmetry species used in orbital labels (codes shared with the UI).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Species {
+    /// a1 (C2v, totally symmetric)
     A1 = 0,
+    /// b1 (C2v, antisymmetric to the molecular plane of water)
     B1 = 1,
+    /// b2 (C2v, antisymmetric to the perpendicular plane)
     B2 = 2,
+    /// sigma_g (H2, bonding)
     SigmaG = 3,
+    /// sigma_u (H2, antibonding)
     SigmaU = 4,
+    /// sigma (planar molecules, symmetric to the molecular plane)
     Sigma = 5,
+    /// pi (planar molecules, antisymmetric to the molecular plane)
     Pi = 6,
     /// No symmetry label: plain running number
     Plain = 7,
@@ -193,16 +218,16 @@ pub enum Species {
 
 // ------------------------------------------------------- calculation ----
 
-/// Resumable RHF: integrals in chunks, then SCF.
-pub struct Job {
+/// Geometry and basis of a molecule: everything that follows from the
+/// choice of molecule alone, without integrals or SCF.
+struct Setup {
     kind: Builtin,
     atoms: Vec<AtomSpec>,
     shells: Vec<Shell>,
-    eri: EriJob,
 }
 
-impl Job {
-    pub fn new(kind: Builtin) -> Self {
+impl Setup {
+    fn new(kind: Builtin) -> Self {
         let atoms = kind.atoms();
         let mut shells: Vec<Shell> = atoms
             .iter()
@@ -213,25 +238,58 @@ impl Job {
             s.first = first;
             first += s.comps().len();
         }
-        let eri = EriJob::new(shells.clone());
-        Job {
+        Setup {
             kind,
             atoms,
             shells,
-            eri,
         }
     }
 
-    pub fn kind(&self) -> Builtin {
-        self.kind
+    fn basis(&self) -> Vec<Basis> {
+        self.shells
+            .iter()
+            .flat_map(|s| s.basis_functions())
+            .collect()
     }
 
+    fn atom_positions(&self) -> Vec<([f32; 3], u32)> {
+        self.atoms.iter().map(|a| (to_f32(a.pos), a.z)).collect()
+    }
+}
+
+/// Resumable RHF: integrals in chunks, then SCF.
+pub struct Job {
+    setup: Setup,
+    eri: EriJob,
+}
+
+impl Job {
+    /// Prepare the calculation (geometry, basis, integral screening).
+    ///
+    /// # Arguments
+    /// * `kind` – molecule to compute.
+    pub fn new(kind: Builtin) -> Self {
+        let setup = Setup::new(kind);
+        let eri = EriJob::new(setup.shells.clone());
+        Job { setup, eri }
+    }
+
+    /// Molecule this job computes.
+    pub fn kind(&self) -> Builtin {
+        self.setup.kind
+    }
+
+    /// Fraction of the two-electron integrals done, 0..1.
     pub fn progress(&self) -> f64 {
         self.eri.progress()
     }
 
-    /// Spend about `budget` primitive quartets; returns the finished system
-    /// once the integrals are complete (the SCF itself runs in that call).
+    /// Advance the calculation; returns the finished system once the
+    /// integrals are complete (the SCF itself runs in that call).
+    ///
+    /// # Arguments
+    /// * `budget` – about how many primitive integral quartets to compute
+    ///   in this call (see [`crate::STEP_BUDGET`]).
     pub fn step(&mut self, budget: usize) -> Option<System> {
         if !self.eri.step(budget) {
             return None;
@@ -248,8 +306,9 @@ impl Job {
         }
     }
 
+    /// Nuclei as (position in bohr, nuclear charge Z).
     pub fn atom_positions(&self) -> Vec<([f32; 3], u32)> {
-        self.atoms.iter().map(|a| (to_f32(a.pos), a.z)).collect()
+        self.setup.atom_positions()
     }
 }
 
@@ -279,12 +338,19 @@ struct AtomRef {
     p_occ: f32,
 }
 
+/// Largest supported number of basis functions.
 pub const MAX_BASIS: usize = 64;
 
+/// A solved molecule: SCF result plus everything needed to evaluate its
+/// fields on a grid.
 pub struct System {
+    /// The molecule
     pub kind: Builtin,
+    /// Nuclei as (position in bohr, nuclear charge Z)
     pub atoms: Vec<([f32; 3], u32)>,
+    /// Energies and MO coefficients
     pub scf: ScfResult,
+    /// Symmetry label and running number per orbital
     pub labels: Vec<(Species, u32)>,
     n: usize,
     grid_shells: Vec<GridShell>,
@@ -295,14 +361,9 @@ pub struct System {
 
 impl System {
     fn solve(job: &mut Job) -> Self {
-        let basis: Vec<Basis> = job
-            .shells
-            .iter()
-            .flat_map(|s| s.basis_functions())
-            .collect();
-        let n = basis.len();
-        assert!(n <= MAX_BASIS);
-        let nuclei: Vec<Nucleus> = job
+        let setup = &job.setup;
+        let basis = setup.basis();
+        let nuclei: Vec<Nucleus> = setup
             .atoms
             .iter()
             .map(|a| Nucleus {
@@ -311,7 +372,7 @@ impl System {
             })
             .collect();
         let (s, h) = one_electron(&basis, &nuclei);
-        let n_el: u32 = job.atoms.iter().map(|a| a.z).sum();
+        let n_el: u32 = setup.atoms.iter().map(|a| a.z).sum();
         let result = scf(
             &s,
             &h,
@@ -319,15 +380,23 @@ impl System {
             nuclear_repulsion(&nuclei),
             n_el as usize / 2,
         );
+        System::assemble(setup, result)
+    }
 
-        let labels = match job.kind {
+    /// Build the evaluation data (labels, f32 shells, references) around
+    /// an SCF result.
+    fn assemble(setup: &Setup, result: ScfResult) -> Self {
+        let basis = setup.basis();
+        let n = basis.len();
+        assert!(n <= MAX_BASIS);
+        let labels = match setup.kind {
             Builtin::Water { .. } => classify_c2v(&result.coefs),
-            k if k.planar_xy() => classify_sigma_pi(&job.shells, &result.coefs),
+            k if k.planar_xy() => classify_sigma_pi(&setup.shells, &result.coefs),
             _ => (0..n).map(|i| (Species::Plain, i as u32 + 1)).collect(),
         };
 
         let mut grid_shells: Vec<GridShell> = Vec::new();
-        for sh in &job.shells {
+        for sh in &setup.shells {
             let exps = [sh.exps[0] as f32, sh.exps[1] as f32, sh.exps[2] as f32];
             let center = to_f32(sh.center);
             let shares_prev = grid_shells
@@ -354,11 +423,11 @@ impl System {
         // Free-atom references, grouped by atom centre
         let mut refs = Vec::new();
         let mut k = 0;
-        for a in &job.atoms {
+        for a in &setup.atoms {
             let mut s_idx = Vec::new();
             let mut p_idx = Vec::new();
-            while k < job.shells.len() && job.shells[k].center == a.pos {
-                let sh = &job.shells[k];
+            while k < setup.shells.len() && setup.shells[k].center == a.pos {
+                let sh = &setup.shells[k];
                 if sh.l == 0 {
                     s_idx.push(sh.first);
                 } else {
@@ -385,8 +454,8 @@ impl System {
         }
 
         System {
-            kind: job.kind,
-            atoms: job.atom_positions(),
+            kind: setup.kind,
+            atoms: setup.atom_positions(),
             scf: result,
             labels,
             n,
@@ -396,8 +465,53 @@ impl System {
         }
     }
 
+    /// Number of molecular orbitals (= basis functions).
     pub fn orbital_count(&self) -> usize {
         self.n
+    }
+
+    /// Serialise the SCF result so another instance (a Web Worker) can use
+    /// it without repeating the calculation: `[n, n_occupied, energy,
+    /// iterations, converged, orbital energies (n), coefficients (n * n,
+    /// row-major as in [`Mat`])]`.
+    pub fn export(&self) -> Vec<f64> {
+        let r = &self.scf;
+        let mut v = vec![
+            self.n as f64,
+            r.n_occupied as f64,
+            r.total_energy,
+            r.iterations as f64,
+            r.converged as u8 as f64,
+        ];
+        v.extend_from_slice(&r.orbital_energies);
+        v.extend_from_slice(&r.coefs.a);
+        v
+    }
+
+    /// Rebuild a system from [`System::export`] data; `None` if the data
+    /// does not fit the molecule.
+    ///
+    /// # Arguments
+    /// * `kind` – molecule the data belongs to.
+    /// * `data` – output of [`System::export`] for the same molecule.
+    pub fn import(kind: Builtin, data: &[f64]) -> Option<Self> {
+        let setup = Setup::new(kind);
+        let n = setup.basis().len();
+        if data.len() != 5 + n + n * n || data[0] as usize != n {
+            return None;
+        }
+        let result = ScfResult {
+            n_occupied: data[1] as usize,
+            total_energy: data[2],
+            iterations: data[3] as usize,
+            converged: data[4] != 0.0,
+            orbital_energies: data[5..5 + n].to_vec(),
+            coefs: Mat {
+                n,
+                a: data[5 + n..].to_vec(),
+            },
+        };
+        Some(System::assemble(&setup, result))
     }
 
     /// Basis function values at `p` into `phi[..n]`.
@@ -466,6 +580,11 @@ impl System {
         rho
     }
 
+    /// Value of molecular orbital `i`.
+    ///
+    /// # Arguments
+    /// * `i` – orbital index, 0 = lowest energy.
+    /// * `p` – position in bohr.
     pub fn orbital(&self, i: usize, p: [f32; 3]) -> f32 {
         let mut phi = [0.0f32; MAX_BASIS];
         self.basis_values(p, &mut phi);
@@ -473,6 +592,9 @@ impl System {
     }
 
     /// RHF density, normalised to the number of electrons.
+    ///
+    /// # Arguments
+    /// * `p` – position in bohr.
     pub fn density(&self, p: [f32; 3]) -> f32 {
         let mut phi = [0.0f32; MAX_BASIS];
         self.basis_values(p, &mut phi);
@@ -480,6 +602,9 @@ impl System {
     }
 
     /// Density minus spherical free atoms in the same basis.
+    ///
+    /// # Arguments
+    /// * `p` – position in bohr.
     pub fn difference(&self, p: [f32; 3]) -> f32 {
         let mut phi = [0.0f32; MAX_BASIS];
         self.basis_values(p, &mut phi);

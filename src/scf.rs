@@ -7,25 +7,44 @@ use crate::gaussian::{kinetic, nuclear, overlap, Basis, P3};
 /// Square matrix, row-major.
 #[derive(Clone, Debug)]
 pub struct Mat {
+    /// Number of rows and columns
     pub n: usize,
+    /// Elements, row-major: element (i, j) at `i * n + j`
     pub a: Vec<f64>,
 }
 
 impl Mat {
+    /// n × n zero matrix.
+    ///
+    /// # Arguments
+    /// * `n` – number of rows and columns.
     pub fn zeros(n: usize) -> Self {
         Mat {
             n,
             a: vec![0.0; n * n],
         }
     }
+    /// Element (i, j).
+    ///
+    /// # Arguments
+    /// * `i` – row, `j` – column.
     #[inline]
     pub fn get(&self, i: usize, j: usize) -> f64 {
         self.a[i * self.n + j]
     }
+    /// Set element (i, j).
+    ///
+    /// # Arguments
+    /// * `i` – row, `j` – column.
+    /// * `v` – new value.
     #[inline]
     pub fn set(&mut self, i: usize, j: usize, v: f64) {
         self.a[i * self.n + j] = v;
     }
+    /// Matrix product `self · o`.
+    ///
+    /// # Arguments
+    /// * `o` – right factor, same size.
     pub fn mul(&self, o: &Mat) -> Mat {
         let n = self.n;
         let mut r = Mat::zeros(n);
@@ -39,6 +58,7 @@ impl Mat {
         }
         r
     }
+    /// Transposed matrix.
     pub fn transpose(&self) -> Mat {
         let mut r = Mat::zeros(self.n);
         for i in 0..self.n {
@@ -52,6 +72,9 @@ impl Mat {
 
 /// Cyclic Jacobi eigen decomposition of a symmetric matrix.
 /// Returns eigenvalues ascending and eigenvectors as columns.
+///
+/// # Arguments
+/// * `m` – symmetric matrix (only small sizes are intended).
 pub fn eigh(m: &Mat) -> (Vec<f64>, Mat) {
     let n = m.n;
     let mut a = m.clone();
@@ -111,22 +134,35 @@ pub fn eigh(m: &Mat) -> (Vec<f64>, Mat) {
     (vals, vecs)
 }
 
+/// A nucleus: position and charge.
 pub struct Nucleus {
+    /// Position in bohr
     pub pos: P3,
+    /// Nuclear charge Z
     pub charge: f64,
 }
 
+/// Outcome of a closed-shell SCF calculation.
 pub struct ScfResult {
+    /// Total energy (electronic + nuclear repulsion) in hartree
     pub total_energy: f64,
+    /// Orbital energies in hartree, ascending
     pub orbital_energies: Vec<f64>,
     /// MO coefficients, column i = orbital i
     pub coefs: Mat,
+    /// Number of doubly occupied orbitals
     pub n_occupied: usize,
+    /// SCF iterations used
     pub iterations: usize,
+    /// True if energy and DIIS error met the thresholds
     pub converged: bool,
 }
 
 /// Overlap S and core Hamiltonian H = T + V.
+///
+/// # Arguments
+/// * `basis` – all basis functions of the molecule.
+/// * `nuclei` – all nuclei (for the attraction integrals).
 pub fn one_electron(basis: &[Basis], nuclei: &[Nucleus]) -> (Mat, Mat) {
     let n = basis.len();
     let mut s = Mat::zeros(n);
@@ -147,6 +183,10 @@ pub fn one_electron(basis: &[Basis], nuclei: &[Nucleus]) -> (Mat, Mat) {
     (s, h)
 }
 
+/// Repulsion energy between the nuclei in hartree.
+///
+/// # Arguments
+/// * `nuclei` – all nuclei of the molecule.
 pub fn nuclear_repulsion(nuclei: &[Nucleus]) -> f64 {
     let mut e = 0.0;
     for (a, na) in nuclei.iter().enumerate() {
@@ -185,8 +225,14 @@ fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
     Some(x)
 }
 
-/// Roothaan-Hall SCF with DIIS acceleration, given S, H and the dense
-/// two-electron integrals `g[((i*n+j)*n+k)*n+l] = (ij|kl)`.
+/// Roothaan-Hall SCF with DIIS acceleration.
+///
+/// # Arguments
+/// * `s` – overlap matrix.
+/// * `h` – core Hamiltonian T + V.
+/// * `g` – dense two-electron integrals, `g[((i*n+j)*n+k)*n+l] = (ij|kl)`.
+/// * `e_nuc` – nuclear repulsion energy, added to the total energy.
+/// * `n_occ` – number of doubly occupied orbitals (electrons / 2).
 pub fn scf(s: &Mat, h: &Mat, g: &[f64], e_nuc: f64, n_occ: usize) -> ScfResult {
     let n = s.n;
     let idx = |i: usize, j: usize, k: usize, l: usize| ((i * n + j) * n + k) * n + l;
@@ -318,6 +364,11 @@ pub fn scf(s: &Mat, h: &Mat, g: &[f64], e_nuc: f64, n_occ: usize) -> ScfResult {
 }
 
 /// Convenience: complete closed-shell RHF for a list of shells.
+///
+/// # Arguments
+/// * `shells` – all shells, with `first` numbered consecutively.
+/// * `nuclei` – all nuclei.
+/// * `n_electrons` – number of electrons (even).
 pub fn rhf(shells: &[Shell], nuclei: &[Nucleus], n_electrons: usize) -> ScfResult {
     let basis: Vec<Basis> = shells.iter().flat_map(|s| s.basis_functions()).collect();
     let (s, h) = one_electron(&basis, nuclei);
