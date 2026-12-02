@@ -38,6 +38,48 @@ pub enum Builtin {
     Benzene,
     /// H2SO4
     SulfuricAcid,
+    /// N2
+    Nitrogen,
+    /// CO2
+    CarbonDioxide,
+    /// C3H6
+    Cyclopropane,
+    /// B2H6
+    Diborane,
+    /// (H2O)2, hydrogen-bonded
+    WaterDimer,
+    /// C8H8
+    Cubane,
+    /// C4H4S
+    Thiophene,
+    /// NH2CH2COOH (conformer I)
+    Glycine,
+}
+
+// Small vector helpers for building geometries (Å)
+fn v_add(a: P3, b: P3) -> P3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+fn v_sub(a: P3, b: P3) -> P3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn v_scale(a: P3, s: f64) -> P3 {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+fn v_unit(a: P3) -> P3 {
+    v_scale(a, 1.0 / (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt())
+}
+/// Point at `dist` from `from` along the direction `dir` (any length).
+fn v_along(from: P3, dir: P3, dist: f64) -> P3 {
+    v_add(from, v_scale(v_unit(dir), dist))
+}
+/// In-plane (xy) unit vector at `deg` degrees.
+fn v_polar(deg: f64) -> P3 {
+    let r = deg.to_radians();
+    [r.cos(), r.sin(), 0.0]
+}
+fn atom_at(z: u32, p: P3) -> AtomSpec {
+    atom(z, p[0], p[1], p[2])
 }
 
 /// One atom of a geometry.
@@ -172,6 +214,167 @@ impl Builtin {
                 }
                 v
             }
+            Builtin::Nitrogen => vec![atom(7, -0.549, 0.0, 0.0), atom(7, 0.549, 0.0, 0.0)],
+            Builtin::CarbonDioxide => vec![
+                atom(8, -1.160, 0.0, 0.0),
+                atom(6, 0.0, 0.0, 0.0),
+                atom(8, 1.160, 0.0, 0.0),
+            ],
+            Builtin::Cyclopropane => {
+                // C-C 1.510, C-H 1.089 Å, H-C-H 115.1°; ring in the xy plane
+                let (rc, ch, half) = (1.510 / 3f64.sqrt(), 1.089, 57.55f64.to_radians());
+                let mut v = Vec::new();
+                for k in 0..3 {
+                    let e = v_polar(90.0 + 120.0 * k as f64);
+                    let c = v_scale(e, rc);
+                    v.push(atom_at(6, c));
+                    for sz in [1.0, -1.0] {
+                        let d = v_add(v_scale(e, half.cos()), [0.0, 0.0, sz * half.sin()]);
+                        v.push(atom_at(1, v_along(c, d, ch)));
+                    }
+                }
+                v
+            }
+            Builtin::Diborane => {
+                // B-B 1.762, B-H(terminal) 1.184, B-H(bridge) 1.314 Å,
+                // Ht-B-Ht 121.0°; bridging H on the z axis
+                let (b, bt, bb, half): (f64, f64, f64, f64) =
+                    (1.762 / 2.0, 1.184, 1.314, 60.5f64.to_radians());
+                let zb = (bb * bb - b * b).sqrt();
+                let mut v = vec![atom(5, b, 0.0, 0.0), atom(5, -b, 0.0, 0.0)];
+                v.push(atom(1, 0.0, 0.0, zb));
+                v.push(atom(1, 0.0, 0.0, -zb));
+                for sx in [1.0, -1.0] {
+                    for sy in [1.0, -1.0] {
+                        v.push(atom(
+                            1,
+                            sx * (b + bt * half.cos()),
+                            sy * bt * half.sin(),
+                            0.0,
+                        ));
+                    }
+                }
+                v
+            }
+            Builtin::WaterDimer => {
+                // O...O 2.976 Å, nearly linear hydrogen bond; donor in the
+                // xz plane, acceptor tilted by 57° (mirror plane xz)
+                let (r, half) = (0.9572, 52.26f64.to_radians());
+                let o1 = [0.0, 0.0, 0.0];
+                let o2 = [2.976, 0.0, 0.0];
+                let hb = v_along(o1, [1.0, 0.0, 0.0], r);
+                let hf = v_along(
+                    o1,
+                    [
+                        104.52f64.to_radians().cos(),
+                        0.0,
+                        104.52f64.to_radians().sin(),
+                    ],
+                    r,
+                );
+                let tilt = 57f64.to_radians();
+                let bis = [tilt.cos(), 0.0, -tilt.sin()];
+                let mut v = vec![
+                    atom_at(8, o1),
+                    atom_at(1, hb),
+                    atom_at(1, hf),
+                    atom_at(8, o2),
+                ];
+                for sy in [1.0, -1.0] {
+                    let d = v_add(v_scale(bis, half.cos()), [0.0, sy * half.sin(), 0.0]);
+                    v.push(atom_at(1, v_along(o2, d, r)));
+                }
+                v
+            }
+            Builtin::Cubane => {
+                // C-C 1.571, C-H 1.097 Å
+                let (a, ch) = (1.571 / 2.0, 1.097);
+                let mut v = Vec::new();
+                for sx in [1.0, -1.0] {
+                    for sy in [1.0, -1.0] {
+                        for sz in [1.0, -1.0] {
+                            let c = [sx * a, sy * a, sz * a];
+                            v.push(atom_at(6, c));
+                            v.push(atom_at(1, v_along(c, c, ch)));
+                        }
+                    }
+                }
+                v
+            }
+            Builtin::Thiophene => {
+                // Microwave structure: S-C 1.714, C2=C3 1.370, C3-C4 1.423,
+                // C2-H 1.078, C3-H 1.081 Å; C-S-C 92.2°, S-C=C 111.5°;
+                // C2 axis along y, ring in the xy plane
+                let s0 = [0.0, 0.0, 0.0];
+                let c2 = v_scale(v_polar(-90.0 + 46.1), 1.714);
+                // C3: turn the direction C2 -> S by 111.5° towards the ring
+                let to_s = v_unit(v_sub(s0, c2));
+                let ang = 111.5f64.to_radians();
+                let d3 = [
+                    to_s[0] * ang.cos() - to_s[1] * ang.sin(),
+                    to_s[0] * ang.sin() + to_s[1] * ang.cos(),
+                    0.0,
+                ];
+                let c3 = v_along(c2, d3, 1.370);
+                let mirror = |p: P3| [-p[0], p[1], p[2]];
+                // Hydrogens on the outer bisector of the ring angle
+                let h_on = |c: P3, n1: P3, n2: P3, d: f64| {
+                    let out = v_add(v_unit(v_sub(c, n1)), v_unit(v_sub(c, n2)));
+                    v_along(c, out, d)
+                };
+                let h2 = h_on(c2, s0, c3, 1.078);
+                let h3 = h_on(c3, c2, mirror(c3), 1.081);
+                vec![
+                    atom_at(16, s0),
+                    atom_at(6, c2),
+                    atom_at(6, mirror(c2)),
+                    atom_at(6, c3),
+                    atom_at(6, mirror(c3)),
+                    atom_at(1, h2),
+                    atom_at(1, mirror(h2)),
+                    atom_at(1, h3),
+                    atom_at(1, mirror(h3)),
+                ]
+            }
+            Builtin::Glycine => {
+                // Conformer I (Cs), from typical gas-phase bond lengths and
+                // angles: N-Ca 1.467, Ca-C 1.526, C=O 1.205, C-O 1.355,
+                // O-H 0.966, Ca-H 1.081, N-H 1.001 Å; N-Ca-C 112.1°,
+                // Ca-C=O 125.1°, Ca-C-O 111.6°, C-O-H 107.0°. Heavy atoms
+                // and the hydroxyl H in the xy plane; the amino H point
+                // towards the carbonyl O.
+                let ca = [0.0, 0.0, 0.0];
+                let c = [1.526, 0.0, 0.0];
+                let n = v_scale(v_polar(112.1), 1.467);
+                let o1 = v_along(c, v_polar(54.9), 1.205);
+                let o2 = v_along(c, v_polar(-68.4), 1.355);
+                // hydroxyl H: C-O-H 107°, syn to the C=O (dihedral 0°)
+                let ho = v_along(o2, v_polar(-68.4 + 180.0 - 107.0), 0.966);
+                // CH2: on the outer bisector of N-Ca-C, tilted ±z
+                let bis = v_unit(v_add(v_unit(v_sub(ca, n)), v_unit(v_sub(ca, c))));
+                let t = 54.5f64.to_radians();
+                // NH2: pyramidal (H-N-H 107°, Ca-N-H 107°), leaning towards
+                // +x (the carbonyl side)
+                let u = v_unit(v_sub(n, ca));
+                let w = [u[1], -u[0], 0.0]; // in-plane, perpendicular to u
+                let p_in = v_unit(v_add(v_scale(u, 0.34), v_scale(w, 0.60)));
+                let tn = 53.5f64.to_radians();
+                let mut v = vec![
+                    atom_at(7, n),
+                    atom_at(6, ca),
+                    atom_at(6, c),
+                    atom_at(8, o1),
+                    atom_at(8, o2),
+                    atom_at(1, ho),
+                ];
+                for sz in [1.0, -1.0] {
+                    let d = v_add(v_scale(bis, t.cos()), [0.0, 0.0, sz * t.sin()]);
+                    v.push(atom_at(1, v_along(ca, d, 1.081)));
+                    let dn = v_add(v_scale(p_in, tn.cos()), [0.0, 0.0, sz * tn.sin()]);
+                    v.push(atom_at(1, v_along(n, dn, 1.001)));
+                }
+                v
+            }
         };
         // Centre the bounding box at the origin (camera orbits the origin)
         for a in 0..3 {
@@ -192,8 +395,25 @@ impl Builtin {
     pub fn planar_xy(self) -> bool {
         matches!(
             self,
-            Builtin::Ethylene | Builtin::Formaldehyde | Builtin::Benzene
+            Builtin::Ethylene | Builtin::Formaldehyde | Builtin::Benzene | Builtin::Thiophene
         )
+    }
+
+    /// True for linear molecules, which lie along the x axis.
+    pub fn linear_x(self) -> bool {
+        matches!(self, Builtin::Nitrogen | Builtin::CarbonDioxide)
+    }
+
+    /// Default camera elevation in radians: from above for rings and
+    /// skeletons in the xy plane, almost straight down for cyclopropane so
+    /// the bent bonds outside the C-C lines are visible.
+    pub fn default_pitch(self) -> Option<f32> {
+        match self {
+            Builtin::Cyclopropane => Some(1.3),
+            Builtin::Glycine => Some(0.8),
+            k if k.planar_xy() => Some(0.8),
+            _ => None,
+        }
     }
 }
 
@@ -218,6 +438,10 @@ fn sto3g_exponents(z: u32) -> ([f64; 3], &'static [[f64; 3]]) {
         7 => (
             [99.10616896, 18.05231239, 4.885660238],
             &[[3.780455879, 0.8784966449, 0.2857143744]],
+        ),
+        5 => (
+            [48.79111318, 8.887362172, 2.405267040],
+            &[[2.236956142, 0.5198204999, 0.1690617600]],
         ),
         8 => (
             [130.7093214, 23.80886605, 6.443608313],
@@ -448,12 +672,15 @@ impl System {
             .collect();
         let (s, h) = one_electron(&basis, &nuclei);
         let n_el: u32 = setup.atoms.iter().map(|a| a.z).sum();
+        // Start from the superposition of free-atom densities
+        let guess = atomic_density_matrix(&reference_blocks(setup, &basis), basis.len());
         let result = scf(
             &s,
             &h,
             &job.eri.g,
             nuclear_repulsion(&nuclei),
             n_el as usize / 2,
+            Some(&guess),
         );
         System::assemble(setup, result)
     }
@@ -466,7 +693,9 @@ impl System {
         assert!(n <= MAX_BASIS);
         let labels = match setup.kind {
             Builtin::Water { .. } => classify_c2v(&result.coefs),
-            k if k.planar_xy() => classify_sigma_pi(&setup.shells, &result.coefs),
+            k if k.planar_xy() => classify_sigma_pi(&setup.shells, &result.coefs, &[2]),
+            // Linear along x: pi orbitals use the p functions across the axis
+            k if k.linear_x() => classify_sigma_pi(&setup.shells, &result.coefs, &[1, 2]),
             _ => (0..n).map(|i| (Species::Plain, i as u32 + 1)).collect(),
         };
 
@@ -495,48 +724,7 @@ impl System {
             }
         }
 
-        // Free-atom references: per atom and angular momentum
-        let mut refs = Vec::new();
-        let mut k = 0;
-        for a in &setup.atoms {
-            let start = k;
-            while k < setup.shells.len() && setup.shells[k].center == a.pos {
-                k += 1;
-            }
-            let shells = &setup.shells[start..k];
-            let occ = shell_occupations(a.z, shells);
-            for l in 0..=1 {
-                let idx: Vec<usize> = (0..shells.len()).filter(|&i| shells[i].l == l).collect();
-                if idx.is_empty() {
-                    continue;
-                }
-                let firsts: Vec<usize> = idx.iter().map(|&i| shells[i].first).collect();
-                let ncomp = if l == 0 { 1 } else { 3 };
-                let mut sm = Mat::zeros(idx.len());
-                for (i, &fi) in firsts.iter().enumerate() {
-                    for (j, &fj) in firsts.iter().enumerate() {
-                        sm.set(i, j, overlap(&basis[fi], &basis[fj]));
-                    }
-                }
-                // Orthonormal shells: chi~ = L^-1 chi with S = L L^T
-                let t = inverse_cholesky(&sm);
-                let m = (0..idx.len())
-                    .map(|i| {
-                        (0..idx.len())
-                            .map(|j| {
-                                idx.iter()
-                                    .enumerate()
-                                    .map(|(kk, &sh)| {
-                                        occ[sh] as f64 / ncomp as f64 * t[kk][i] * t[kk][j]
-                                    })
-                                    .sum::<f64>() as f32
-                            })
-                            .collect()
-                    })
-                    .collect();
-                refs.push(RefBlock { firsts, ncomp, m });
-            }
-        }
+        let refs = reference_blocks(setup, &basis);
 
         System {
             kind: setup.kind,
@@ -820,6 +1008,70 @@ impl System {
     }
 }
 
+/// Free-atom reference blocks for all atoms of a molecule (see [`RefBlock`]).
+fn reference_blocks(setup: &Setup, basis: &[Basis]) -> Vec<RefBlock> {
+    // Per atom and angular momentum
+    let mut refs = Vec::new();
+    let mut k = 0;
+    for a in &setup.atoms {
+        let start = k;
+        while k < setup.shells.len() && setup.shells[k].center == a.pos {
+            k += 1;
+        }
+        let shells = &setup.shells[start..k];
+        let occ = shell_occupations(a.z, shells);
+        for l in 0..=1 {
+            let idx: Vec<usize> = (0..shells.len()).filter(|&i| shells[i].l == l).collect();
+            if idx.is_empty() {
+                continue;
+            }
+            let firsts: Vec<usize> = idx.iter().map(|&i| shells[i].first).collect();
+            let ncomp = if l == 0 { 1 } else { 3 };
+            let mut sm = Mat::zeros(idx.len());
+            for (i, &fi) in firsts.iter().enumerate() {
+                for (j, &fj) in firsts.iter().enumerate() {
+                    sm.set(i, j, overlap(&basis[fi], &basis[fj]));
+                }
+            }
+            // Orthonormal shells: chi~ = L^-1 chi with S = L L^T
+            let t = inverse_cholesky(&sm);
+            let m = (0..idx.len())
+                .map(|i| {
+                    (0..idx.len())
+                        .map(|j| {
+                            idx.iter()
+                                .enumerate()
+                                .map(|(kk, &sh)| {
+                                    occ[sh] as f64 / ncomp as f64 * t[kk][i] * t[kk][j]
+                                })
+                                .sum::<f64>() as f32
+                        })
+                        .collect()
+                })
+                .collect();
+            refs.push(RefBlock { firsts, ncomp, m });
+        }
+    }
+
+    refs
+}
+
+/// The free-atom references as an AO density matrix (superposition of
+/// atomic densities): the starting point for the SCF.
+fn atomic_density_matrix(refs: &[RefBlock], n: usize) -> Mat {
+    let mut p = Mat::zeros(n);
+    for r in refs {
+        for c in 0..r.ncomp {
+            for (i, &fi) in r.firsts.iter().enumerate() {
+                for (j, &fj) in r.firsts.iter().enumerate() {
+                    p.set(fi + c, fj + c, r.m[i][j] as f64);
+                }
+            }
+        }
+    }
+    p
+}
+
 /// L^-1 for the Cholesky factor of a small symmetric positive definite
 /// matrix (S = L L^T); its rows give orthonormal combinations in order.
 fn inverse_cholesky(s: &Mat) -> Vec<Vec<f64>> {
@@ -871,13 +1123,14 @@ fn classify_c2v(c: &Mat) -> Vec<(Species, u32)> {
         .collect()
 }
 
-/// sigma / pi for molecules in the xy plane: pi orbitals are built only
-/// from p_z functions (antisymmetric under the molecular plane).
-fn classify_sigma_pi(shells: &[Shell], c: &Mat) -> Vec<(Species, u32)> {
+/// sigma / pi: pi orbitals are built only from the p components listed in
+/// `pi_comps` (0 = x, 1 = y, 2 = z). Planar molecules in the xy plane use
+/// p_z; linear molecules along x use p_y and p_z.
+fn classify_sigma_pi(shells: &[Shell], c: &Mat, pi_comps: &[usize]) -> Vec<(Species, u32)> {
     let pz: Vec<usize> = shells
         .iter()
         .filter(|s| s.l == 1)
-        .map(|s| s.first + 2)
+        .flat_map(|s| pi_comps.iter().map(move |&k| s.first + k))
         .collect();
     let (mut ns, mut np) = (0, 0);
     (0..c.n)
@@ -1013,6 +1266,56 @@ mod tests {
         assert!(s.scf.converged);
         assert_eq!(s.scf.n_occupied, 25);
         assert_eq!(s.orbital_count(), 31);
+    }
+
+    #[test]
+    fn new_molecules_converge_with_expected_pi_counts() {
+        // (molecule, electrons, occupied pi orbitals or None if unlabelled)
+        for (kind, electrons, pi) in [
+            (Builtin::Nitrogen, 14, Some(2)),
+            (Builtin::CarbonDioxide, 22, Some(4)),
+            (Builtin::Cyclopropane, 24, None),
+            (Builtin::Diborane, 16, None),
+            (Builtin::WaterDimer, 20, None),
+            (Builtin::Cubane, 56, None),
+            // 3 valence pi (aromatic sextet) plus the S 2p_z core orbital
+            (Builtin::Thiophene, 44, Some(4)),
+            (Builtin::Glycine, 40, None),
+        ] {
+            let s = Job::new(kind).run();
+            println!(
+                "{kind:?}: E = {:.6} Eh, {} basis functions, {} iterations",
+                s.scf.total_energy,
+                s.orbital_count(),
+                s.scf.iterations
+            );
+            assert!(s.scf.converged, "{kind:?}");
+            assert_eq!(s.scf.n_occupied * 2, electrons, "{kind:?}");
+            if let Some(n_pi) = pi {
+                let occ = &s.labels[..s.scf.n_occupied];
+                assert_eq!(
+                    occ.iter().filter(|l| l.0 == Species::Pi).count(),
+                    n_pi,
+                    "{kind:?}"
+                );
+            }
+        }
+    }
+
+    /// STO-3G overbinds hydrogen bonds, but the dimer must be bound.
+    #[test]
+    fn water_dimer_is_bound() {
+        let dimer = Job::new(Builtin::WaterDimer).run().scf.total_energy;
+        let mono = Job::new(Builtin::Water {
+            oh: 0.9572 * ANGSTROM as f32,
+            angle_deg: 104.52,
+        })
+        .run()
+        .scf
+        .total_energy;
+        let kcal = (dimer - 2.0 * mono) * 627.5095;
+        println!("water dimer binding energy: {kcal:.2} kcal/mol");
+        assert!(kcal < -2.0 && kcal > -12.0, "{kcal}");
     }
 
     #[test]

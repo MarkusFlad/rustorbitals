@@ -51,14 +51,28 @@
 <header>
   <h1>rustorbitals</h1>
   <select id="molecule" aria-label="Molecule">
-    <option value="0">H₂ – hydrogen</option>
-    <option value="1">H₂O – water</option>
-    <option value="2">NH₃ – ammonia</option>
-    <option value="3">CH₄ – methane</option>
-    <option value="4">C₂H₄ – ethylene</option>
-    <option value="5">H₂CO – formaldehyde</option>
-    <option value="6">C₆H₆ – benzene</option>
-    <option value="7">H₂SO₄ – sulfuric acid</option>
+    <optgroup label="Small molecules">
+      <option value="0">H₂ – hydrogen</option>
+      <option value="8">N₂ – nitrogen</option>
+      <option value="1">H₂O – water</option>
+      <option value="2">NH₃ – ammonia</option>
+      <option value="3">CH₄ – methane</option>
+      <option value="9">CO₂ – carbon dioxide</option>
+    </optgroup>
+    <optgroup label="Bonding">
+      <option value="4">C₂H₄ – ethylene</option>
+      <option value="5">H₂CO – formaldehyde</option>
+      <option value="10">C₃H₆ – cyclopropane (bent bonds)</option>
+      <option value="11">B₂H₆ – diborane (3-centre bonds)</option>
+      <option value="12">(H₂O)₂ – water dimer (hydrogen bond)</option>
+    </optgroup>
+    <optgroup label="Larger molecules">
+      <option value="6">C₆H₆ – benzene</option>
+      <option value="14">C₄H₄S – thiophene</option>
+      <option value="13">C₈H₈ – cubane</option>
+      <option value="15">Glycine – amino acid</option>
+      <option value="7">H₂SO₄ – sulfuric acid</option>
+    </optgroup>
   </select>
 </header>
 

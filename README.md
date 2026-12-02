@@ -5,7 +5,10 @@
 **▶ Live im Browser: <https://markusflad.github.io/rustorbitals/>**
 
 Interaktive 3D-Darstellung von Elektronendichte, Differenzdichte und
-Molekülorbitalen für H₂, H₂O, NH₃, CH₄, C₂H₄, H₂CO, C₆H₆ und H₂SO₄, komplett in Rust gerechnet und als
+Molekülorbitalen für 16 Moleküle – von H₂ und N₂ über Cyclopropan mit seinen
+Bananenbindungen, Diboran mit Drei-Zentren-Bindungen und das Wasser-Dimer
+mit seiner Wasserstoffbrücke bis zu Benzol, Cuban, Glycin und Schwefelsäure –
+komplett in Rust gerechnet und als
 WebAssembly im Browser ausgeführt. Keine Crates, kein wasm-bindgen: Die
 Rust-Seite exportiert eine schlanke `extern "C"`-API, JavaScript kopiert nur
 den Framebuffer ins Canvas und leitet Ereignisse weiter.
@@ -28,6 +31,10 @@ Alle Bilder stammen direkt aus dem Rust-Renderer (`python3 tools/screenshots.py`
 | H₂CO: Differenzdichte | C₆H₆: Elektronendichte | C₆H₆: π-Orbital (HOMO) |
 | ![H₂SO₄ Dichte](docs/screenshots/h2so4_density.png) | ![H₂SO₄ Differenzdichte](docs/screenshots/h2so4_difference.png) | ![H₂SO₄ HOMO](docs/screenshots/h2so4_homo.png) |
 | H₂SO₄: Elektronendichte | H₂SO₄: Differenzdichte – Schwefel gibt Ladung ab | H₂SO₄: freie Elektronenpaare am S=O-Sauerstoff (HOMO) |
+| ![C₃H₆ Differenzdichte](docs/screenshots/c3h6_difference.png) | ![B₂H₆ Differenzdichte](docs/screenshots/b2h6_difference.png) | ![Wasser-Dimer Differenzdichte](docs/screenshots/h2o_dimer_difference.png) |
+| Cyclopropan: Bananenbindungen – die Bindungsladung liegt außerhalb der C–C-Linien | Diboran: Drei-Zentren-Bindungen über die Brücken-H | Wasser-Dimer: Ladungsverschiebung in der Wasserstoffbrücke |
+| ![C₈H₈ Dichte](docs/screenshots/c8h8_density.png) | ![C₄H₄S HOMO](docs/screenshots/c4h4s_homo.png) | ![Glycin Dichte](docs/screenshots/glycine_density.png) |
+| Cuban: Elektronendichte | Thiophen: π-Orbital (HOMO) | Glycin: Elektronendichte |
 
 ## Physik
 
@@ -55,8 +62,9 @@ Eine vollständige, kleine Quantenchemie-Rechnung in Rust:
   Primitivquartett für alle Komponenten, Boys-Funktion mit Abwärtsrekursion,
   Primitiv- und Schwarz-Screening; schrittweise ausführbar
 - `scf.rs`: Jacobi-Eigenlöser, symmetrische Orthogonalisierung,
-  Roothaan-Hall-SCF mit DIIS
-- `molecule.rs`: STO-3G-Daten für H, C, N, O, S, eingebaute Geometrien
+  Roothaan-Hall-SCF mit DIIS; Startdichte aus überlagerten freien Atomen
+  (ohne sie landet N₂ in einem falschen, symmetriegebrochenen Zustand)
+- `molecule.rs`: STO-3G-Daten für H, B, C, N, O, S, eingebaute Geometrien
   (experimentell), Referenzdichte freier Atome (Schalen in Aufbau-
   Reihenfolge orthogonalisiert, Grundzustandsbesetzung kugelgemittelt), Orbitalnamen
   (C₂v für Wasser, σ/π für ebene Moleküle, sonst durchnummeriert)
@@ -72,15 +80,35 @@ Geprüft gegen Literaturwerte (Eₕ):
 | C₂H₄ | 14 | −77,0721 | 28 ms |
 | C₆H₆ | 36 | −227,8906 | 0,8 s in 24 Schritten |
 | H₂SO₄ | 31 | −689,2356 | 0,3 s in 9 Schritten |
+| N₂ | 10 | −107,4960 | 6 ms |
+| CO₂ | 15 | −185,0647 | 22 ms |
+| C₃H₆ (Cyclopropan) | 21 | −115,6655 | 0,1 s |
+| B₂H₆ (Diboran) | 16 | −52,1631 | 0,07 s |
+| (H₂O)₂ (Wasser-Dimer) | 14 | −149,9341 | 18 ms |
+| C₈H₈ (Cuban) | 48 | −303,7800 | 2,0 s in 73 Schritten |
+| C₄H₄S (Thiophen) | 33 | −545,0881 | 0,4 s |
+| Glycin | 30 | −279,1137 | 0,3 s |
 
-Die STO-3G-Daten (H, C, N, O, S) stammen aus der
+Die STO-3G-Daten (H, B, C, N, O, S) stammen aus der
 [Basis Set Exchange](https://www.basissetexchange.org/) (MolSSI, Daten aus
 Gaussian 09). Schwefel hat eine zusätzliche 3sp-Schale; geprüft an H₂S
-(−394,3115 Eₕ). Für H₂SO₄ gibt es keinen Literaturwert in dieser Basis, der
-Wert dient in den Tests als Regressionswert. Die Geometrie ist die
-Gasphasenstruktur aus Mikrowellenspektren (C₂-Symmetrie). Die
-Elektronenzahl auf dem Gitter fällt bei H₂SO₄ um 0,5 % zu niedrig aus, weil
-das Gitter das sehr kompakte 1s-Orbital des Schwefels nicht ganz auflöst.
+(−394,3115 Eₕ).
+
+Die Geometrien sind experimentelle Strukturen (Mikrowellen- bzw.
+Elektronenbeugung), H₂SO₄ etwa die Gasphasenstruktur mit C₂-Symmetrie und
+Thiophen die Mikrowellenstruktur. Das Wasser-Dimer (O···O 2,976 Å, fast
+lineare Brücke) und Glycin (Konformer I) sind aus typischen experimentellen
+Bindungslängen und -winkeln aufgebaut. Für die Moleküle ab H₂SO₄ gibt es in
+STO-3G bei genau diesen Geometrien keine Literaturwerte; ihre Energien dienen
+in den Tests als Regressionswerte. Physikalische Kontrollen: N₂ hat zwei
+entartete π-Orbitale und 3σg als HOMO, Thiophen sechs π-Elektronen, die
+Bindungsladung von Cyclopropan liegt 0,29 Å außerhalb der C–C-Linie, und das
+Wasser-Dimer ist um 5,2 kcal/mol gebunden (STO-3G überschätzt
+Wasserstoffbrücken etwas; hochgenaue Rechnungen ergeben etwa 5,0 kcal/mol).
+
+Die Elektronenzahl auf dem Gitter fällt bei H₂SO₄ und Thiophen um etwa
+0,5 % zu niedrig aus, weil das Gitter das sehr kompakte 1s-Orbital des
+Schwefels nicht ganz auflöst.
 
 Im Browser läuft die Rechnung in Schritten von je ca. 120 000
 Primitivquartetten (`mol_compute_step`), damit die Seite reagiert und einen

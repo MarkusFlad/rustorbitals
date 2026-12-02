@@ -32,6 +32,12 @@ SELECTION = [
     "H2SO4_density",
     "H2SO4_difference",
     "H2SO4_homo",
+    "C3H6_difference",
+    "B2H6_difference",
+    "H2O_dimer_difference",
+    "C8H8_density",
+    "C4H4S_homo",
+    "Glycine_density",
 ]
 
 

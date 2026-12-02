@@ -28,7 +28,10 @@ use render::{Atom, Camera};
 use volume::{Grid, Mode, Volume};
 
 /// Molecule ids used by the UI.
-pub const MOLECULES: [&str; 8] = ["H2", "H2O", "NH3", "CH4", "C2H4", "H2CO", "C6H6", "H2SO4"];
+pub const MOLECULES: [&str; 16] = [
+    "H2", "H2O", "NH3", "CH4", "C2H4", "H2CO", "C6H6", "H2SO4", "N2", "CO2", "C3H6", "B2H6",
+    "(H2O)2", "C8H8", "C4H4S", "Glycine",
+];
 
 /// Primitive quartets per compute step (keeps the browser responsive).
 pub const STEP_BUDGET: usize = 120_000;
@@ -89,6 +92,14 @@ impl Params {
             5 => Builtin::Formaldehyde,
             6 => Builtin::Benzene,
             7 => Builtin::SulfuricAcid,
+            8 => Builtin::Nitrogen,
+            9 => Builtin::CarbonDioxide,
+            10 => Builtin::Cyclopropane,
+            11 => Builtin::Diborane,
+            12 => Builtin::WaterDimer,
+            13 => Builtin::Cubane,
+            14 => Builtin::Thiophene,
+            15 => Builtin::Glycine,
             _ => return None,
         })
     }
@@ -178,9 +189,12 @@ impl Viewer {
             .iter()
             .map(|(p, _)| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt())
             .fold(0.0f32, f32::max);
-        // Planar molecules (xy plane) are viewed more from above
-        let planar = self.params.builtin().is_some_and(|b| b.planar_xy());
-        let pitch = if planar { 0.8 } else { Camera::default().pitch };
+        // Planar molecules and rings in the xy plane are viewed more from above
+        let pitch = self
+            .params
+            .builtin()
+            .and_then(|b| b.default_pitch())
+            .unwrap_or(Camera::default().pitch);
         self.camera = Camera {
             distance: 8.5 + 2.6 * r,
             pitch,
@@ -318,6 +332,11 @@ impl Viewer {
                     pos,
                     radius: 0.12,
                     color: [0.92, 0.92, 0.96],
+                },
+                5 => Atom {
+                    pos,
+                    radius: 0.2,
+                    color: [1.0, 0.65, 0.6],
                 },
                 6 => Atom {
                     pos,
@@ -628,7 +647,9 @@ pub extern "C" fn mol_resize(width: u32, height: u32) {
 /// (advance it with `mol_compute_step`).
 ///
 /// # Arguments
-/// * `index` – 0 H2, 1 H2O, 2 NH3, 3 CH4, 4 C2H4, 5 H2CO, 6 C6H6, 7 H2SO4.
+/// * `index` – into [`MOLECULES`]: 0 H2, 1 H2O, 2 NH3, 3 CH4, 4 C2H4,
+///   5 H2CO, 6 C6H6, 7 H2SO4, 8 N2, 9 CO2, 10 C3H6, 11 B2H6, 12 (H2O)2,
+///   13 C8H8, 14 C4H4S, 15 glycine.
 #[no_mangle]
 pub extern "C" fn mol_set_molecule(index: u32) {
     with(|v| v.set_molecule(index as usize));
@@ -1015,7 +1036,17 @@ mod tests {
             v.set_model(model);
             assert!((v.volume().integral - 2.0).abs() < 0.02);
         }
-        for (mol, electrons) in [(1, 10.0), (2, 10.0), (4, 16.0), (7, 50.0)] {
+        for (mol, electrons) in [
+            (1, 10.0),
+            (2, 10.0),
+            (4, 16.0),
+            (7, 50.0),
+            (8, 14.0),
+            (10, 24.0),
+            (11, 16.0),
+            (12, 20.0),
+            (14, 44.0),
+        ] {
             v.set_molecule(mol);
             v.params.mode = Mode::Density;
             v.compute_all();

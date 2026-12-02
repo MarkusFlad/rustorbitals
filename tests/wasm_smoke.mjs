@@ -22,7 +22,17 @@ const molecules = [
   [4, "C2H4", -77.0721, 16],
   [5, "H2CO", -112.3538, 16],
   [6, "C6H6", -227.8906, 42],
-  [7, "H2SO4", -689.2356, 50], // regression value of the native build
+  // regression values of the native build (no literature value in STO-3G
+  // at exactly these geometries)
+  [7, "H2SO4", -689.2356, 50],
+  [8, "N2", -107.4960, 14],
+  [9, "CO2", -185.0647, 22],
+  [10, "C3H6", -115.6655, 24],
+  [11, "B2H6", -52.1631, 16],
+  [12, "(H2O)2", -149.9341, 20],
+  [13, "C8H8", -303.7800, 56],
+  [14, "C4H4S", -545.0881, 44],
+  [15, "Glycine", -279.1137, 40],
 ];
 
 // Runs all checks on one module; returns frames for comparison between builds

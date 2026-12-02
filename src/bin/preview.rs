@@ -51,7 +51,9 @@ fn main() {
                 "      {tag:10} ∫ {integral:+8.3}  grid {t_grid:>8.1?}  render {:>8.1?}",
                 t.elapsed()
             );
-            save_ppm(&format!("{out}/{name}_{tag}.ppm"), &fb, w, h);
+            // File-safe name: "(H2O)2" would read like H2O2 without brackets
+            let file = if *name == "(H2O)2" { "H2O_dimer" } else { name };
+            save_ppm(&format!("{out}/{file}_{tag}.ppm"), &fb, w, h);
         }
         v.params.mode = Mode::Density;
     }

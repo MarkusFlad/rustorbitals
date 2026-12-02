@@ -233,7 +233,17 @@ fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
 /// * `g` – dense two-electron integrals, `g[((i*n+j)*n+k)*n+l] = (ij|kl)`.
 /// * `e_nuc` – nuclear repulsion energy, added to the total energy.
 /// * `n_occ` – number of doubly occupied orbitals (electrons / 2).
-pub fn scf(s: &Mat, h: &Mat, g: &[f64], e_nuc: f64, n_occ: usize) -> ScfResult {
+/// * `guess` – starting density matrix, e.g. a superposition of free-atom
+///   densities; `None` starts from the core Hamiltonian, which can end in a
+///   wrong state for multiple bonds (N2).
+pub fn scf(
+    s: &Mat,
+    h: &Mat,
+    g: &[f64],
+    e_nuc: f64,
+    n_occ: usize,
+    guess: Option<&Mat>,
+) -> ScfResult {
     let n = s.n;
     let idx = |i: usize, j: usize, k: usize, l: usize| ((i * n + j) * n + k) * n + l;
 
@@ -279,9 +289,11 @@ pub fn scf(s: &Mat, h: &Mat, g: &[f64], e_nuc: f64, n_occ: usize) -> ScfResult {
         f
     };
 
-    // Core Hamiltonian guess
     let (_, mut c) = diagonalise(h);
-    let mut p = density(&c);
+    let mut p = match guess {
+        Some(p0) => p0.clone(),
+        None => density(&c), // core Hamiltonian guess
+    };
     let mut energy = 0.0;
     let mut converged = false;
     let mut iterations = 0;
@@ -374,7 +386,14 @@ pub fn rhf(shells: &[Shell], nuclei: &[Nucleus], n_electrons: usize) -> ScfResul
     let (s, h) = one_electron(&basis, nuclei);
     let mut job = EriJob::new(shells.to_vec());
     while !job.step(usize::MAX) {}
-    scf(&s, &h, &job.g, nuclear_repulsion(nuclei), n_electrons / 2)
+    scf(
+        &s,
+        &h,
+        &job.g,
+        nuclear_repulsion(nuclei),
+        n_electrons / 2,
+        None,
+    )
 }
 
 #[cfg(test)]
