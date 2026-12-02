@@ -36,6 +36,8 @@ pub enum Builtin {
     Formaldehyde,
     /// C6H6
     Benzene,
+    /// H2SO4
+    SulfuricAcid,
 }
 
 /// One atom of a geometry.
@@ -133,6 +135,43 @@ impl Builtin {
                 }
                 v
             }
+            Builtin::SulfuricAcid => {
+                // Gas-phase structure (microwave, Kuczkowski et al. 1981), C2
+                // symmetry about z: S=O 1.422, S-O(H) 1.574, O-H 0.97 Å,
+                // O=S=O 123.3°, HO-S-OH 101.3°, S-O-H 108.5°. The S=O pair
+                // lies in the xz plane, the S-OH pair in the yz plane.
+                let (so, soh, oh) = (1.422, 1.574, 0.97);
+                let (half_a, half_b) = (123.3f64.to_radians() / 2.0, 101.3f64.to_radians() / 2.0);
+                let sin_soh = 108.5f64.to_radians().sin();
+                let cos_soh = 108.5f64.to_radians().cos();
+                let mut v = vec![
+                    atom(16, 0.0, 0.0, 0.0),
+                    atom(8, so * half_a.sin(), 0.0, so * half_a.cos()),
+                    atom(8, -so * half_a.sin(), 0.0, so * half_a.cos()),
+                ];
+                for sign in [1.0, -1.0] {
+                    // u: unit vector S -> O(H); the H leans towards +x (or -x
+                    // for the C2 partner), i.e. towards one of the S=O oxygens
+                    let u = [0.0, sign * half_b.sin(), -half_b.cos()];
+                    let o = [soh * u[0], soh * u[1], soh * u[2]];
+                    let w = [sign, 0.0, 0.0];
+                    // direction O -> H at 108.5° to O -> S (= -u): w is
+                    // perpendicular to u, so d = cos θ (-u) + sin θ w
+                    let d = [
+                        -cos_soh * u[0] + sin_soh * w[0],
+                        -cos_soh * u[1] + sin_soh * w[1],
+                        -cos_soh * u[2] + sin_soh * w[2],
+                    ];
+                    v.push(atom(8, o[0], o[1], o[2]));
+                    v.push(atom(
+                        1,
+                        o[0] + oh * d[0],
+                        o[1] + oh * d[1],
+                        o[2] + oh * d[2],
+                    ));
+                }
+                v
+            }
         };
         // Centre the bounding box at the origin (camera orbits the origin)
         for a in 0..3 {
@@ -160,38 +199,69 @@ impl Builtin {
 
 // ------------------------------------------------------------- STO-3G ----
 
-const C_1S: [f64; 3] = [0.15432897, 0.53532814, 0.44463454];
-const C_2S: [f64; 3] = [-0.09996723, 0.39951283, 0.70011547];
-const C_2P: [f64; 3] = [0.15591627, 0.60768372, 0.39195739];
+// STO-3G contraction coefficients (Basis Set Exchange, data from Gaussian09)
+const C_1S: [f64; 3] = [0.1543289673, 0.5353281423, 0.4446345422];
+const C_2S: [f64; 3] = [-0.09996722919, 0.3995128261, 0.7001154689];
+const C_2P: [f64; 3] = [0.1559162750, 0.6076837186, 0.3919573931];
+const C_3S: [f64; 3] = [-0.2196203690, 0.2255954336, 0.9003984260];
+const C_3P: [f64; 3] = [0.01058760429, 0.5951670053, 0.4620010120];
 
-/// STO-3G exponents: (1s, 2sp) per element.
-fn sto3g_exponents(z: u32) -> ([f64; 3], Option<[f64; 3]>) {
+/// STO-3G exponents per element: 1s, then the shared exponents of each sp
+/// shell (2sp, 3sp).
+fn sto3g_exponents(z: u32) -> ([f64; 3], &'static [[f64; 3]]) {
     match z {
-        1 => ([3.42525091, 0.62391373, 0.16885540], None),
+        1 => ([3.425250914, 0.6239137298, 0.1688554040], &[]),
         6 => (
-            [71.6168370, 13.0450960, 3.5305122],
-            Some([2.9412494, 0.6834831, 0.2222899]),
+            [71.61683735, 13.04509632, 3.530512160],
+            &[[2.941249355, 0.6834830964, 0.2222899159]],
         ),
         7 => (
-            [99.1061690, 18.0523120, 4.8856602],
-            Some([3.7804559, 0.8784966, 0.2857144]),
+            [99.10616896, 18.05231239, 4.885660238],
+            &[[3.780455879, 0.8784966449, 0.2857143744]],
         ),
         8 => (
-            [130.7093200, 23.8088610, 6.4436083],
-            Some([5.0331513, 1.1695961, 0.3803890]),
+            [130.7093214, 23.80886605, 6.443608313],
+            &[[5.033151319, 1.169596125, 0.3803889600]],
+        ),
+        16 => (
+            [533.1257359, 97.10951830, 26.28162542],
+            &[
+                [33.32975173, 7.745117521, 2.518952599],
+                [2.029194274, 0.5661400518, 0.2215833792],
+            ],
         ),
         _ => panic!("no STO-3G data for Z = {z}"),
     }
 }
 
+/// Shells of an atom in aufbau order: 1s, 2s, 2p, 3s, 3p.
 fn sto3g_shells(z: u32, c: P3) -> Vec<Shell> {
-    let (e1s, esp) = sto3g_exponents(z);
+    let (e1s, sp_shells) = sto3g_exponents(z);
     let mut v = vec![Shell::new(c, 0, &e1s, &C_1S)];
-    if let Some(sp) = esp {
-        v.push(Shell::new(c, 0, &sp, &C_2S));
-        v.push(Shell::new(c, 1, &sp, &C_2P));
+    for (k, sp) in sp_shells.iter().enumerate() {
+        let (cs, cp) = if k == 0 {
+            (&C_2S, &C_2P)
+        } else {
+            (&C_3S, &C_3P)
+        };
+        v.push(Shell::new(c, 0, sp, cs));
+        v.push(Shell::new(c, 1, sp, cp));
     }
     v
+}
+
+/// Ground-state occupations of the shells from [`sto3g_shells`] (aufbau:
+/// 2 electrons per s shell, 6 per p shell, the last shell partly filled).
+fn shell_occupations(z: u32, shells: &[Shell]) -> Vec<f32> {
+    let mut left = z as f32;
+    shells
+        .iter()
+        .map(|sh| {
+            let occ = left.min(if sh.l == 0 { 2.0 } else { 6.0 });
+            left -= occ;
+            occ
+        })
+        .collect()
 }
 
 // ------------------------------------------------------------- labels ----
@@ -329,14 +399,18 @@ struct GridShell {
     shares_prev: bool,
 }
 
-/// Free-atom reference: 2 x projector on the s functions (1 x for H) plus the
-/// p shell averaged over the three directions.
-struct AtomRef {
-    s_idx: Vec<usize>,
-    s_inv: Vec<Vec<f32>>,
-    s_factor: f32,
-    p_idx: Vec<usize>,
-    p_occ: f32,
+/// Free-atom reference for the shells of one angular momentum on one atom.
+/// The shells are orthogonalised in aufbau order (1s, 2s, 3s …) and each
+/// carries its ground-state occupation, spread evenly over its Cartesian
+/// components (spherical average). The result is a small density matrix:
+/// rho = sum over components c and shells i, j of m[i][j] phi(i, c) phi(j, c).
+struct RefBlock {
+    /// First basis function of each shell
+    firsts: Vec<usize>,
+    /// Cartesian components per shell: 1 for s, 3 for p
+    ncomp: usize,
+    /// Density matrix between the shells
+    m: Vec<Vec<f32>>,
 }
 
 /// Largest supported number of basis functions.
@@ -357,7 +431,7 @@ pub struct System {
     grid_shells: Vec<GridShell>,
     /// MO coefficients as f32, orbital-major: c[i * n + mu]
     coefs: Vec<f32>,
-    refs: Vec<AtomRef>,
+    refs: Vec<RefBlock>,
 }
 
 impl System {
@@ -421,37 +495,47 @@ impl System {
             }
         }
 
-        // Free-atom references, grouped by atom centre
+        // Free-atom references: per atom and angular momentum
         let mut refs = Vec::new();
         let mut k = 0;
         for a in &setup.atoms {
-            let mut s_idx = Vec::new();
-            let mut p_idx = Vec::new();
+            let start = k;
             while k < setup.shells.len() && setup.shells[k].center == a.pos {
-                let sh = &setup.shells[k];
-                if sh.l == 0 {
-                    s_idx.push(sh.first);
-                } else {
-                    p_idx.extend(sh.first..sh.first + 3);
-                }
                 k += 1;
             }
-            let m = s_idx.len();
-            let mut sm = Mat::zeros(m);
-            for (i, &bi) in s_idx.iter().enumerate() {
-                for (j, &bj) in s_idx.iter().enumerate() {
-                    sm.set(i, j, overlap(&basis[bi], &basis[bj]));
+            let shells = &setup.shells[start..k];
+            let occ = shell_occupations(a.z, shells);
+            for l in 0..=1 {
+                let idx: Vec<usize> = (0..shells.len()).filter(|&i| shells[i].l == l).collect();
+                if idx.is_empty() {
+                    continue;
                 }
+                let firsts: Vec<usize> = idx.iter().map(|&i| shells[i].first).collect();
+                let ncomp = if l == 0 { 1 } else { 3 };
+                let mut sm = Mat::zeros(idx.len());
+                for (i, &fi) in firsts.iter().enumerate() {
+                    for (j, &fj) in firsts.iter().enumerate() {
+                        sm.set(i, j, overlap(&basis[fi], &basis[fj]));
+                    }
+                }
+                // Orthonormal shells: chi~ = L^-1 chi with S = L L^T
+                let t = inverse_cholesky(&sm);
+                let m = (0..idx.len())
+                    .map(|i| {
+                        (0..idx.len())
+                            .map(|j| {
+                                idx.iter()
+                                    .enumerate()
+                                    .map(|(kk, &sh)| {
+                                        occ[sh] as f64 / ncomp as f64 * t[kk][i] * t[kk][j]
+                                    })
+                                    .sum::<f64>() as f32
+                            })
+                            .collect()
+                    })
+                    .collect();
+                refs.push(RefBlock { firsts, ncomp, m });
             }
-            let s_inv = invert_small(&sm);
-            let heavy = a.z > 2;
-            refs.push(AtomRef {
-                s_idx,
-                s_inv,
-                s_factor: if heavy { 2.0 } else { a.z as f32 },
-                p_idx,
-                p_occ: if heavy { (a.z as f32 - 4.0) / 3.0 } else { 0.0 },
-            });
         }
 
         System {
@@ -569,14 +653,13 @@ impl System {
     fn reference_from(&self, phi: &[f32; MAX_BASIS]) -> f32 {
         let mut rho = 0.0;
         for r in &self.refs {
-            let mut s = 0.0;
-            for (i, &bi) in r.s_idx.iter().enumerate() {
-                for (j, &bj) in r.s_idx.iter().enumerate() {
-                    s += phi[bi] * r.s_inv[i][j] * phi[bj];
+            for c in 0..r.ncomp {
+                for (i, &fi) in r.firsts.iter().enumerate() {
+                    for (j, &fj) in r.firsts.iter().enumerate() {
+                        rho += r.m[i][j] * phi[fi + c] * phi[fj + c];
+                    }
                 }
             }
-            rho += r.s_factor * s;
-            rho += r.p_occ * r.p_idx.iter().map(|&b| phi[b] * phi[b]).sum::<f32>();
         }
         rho
     }
@@ -652,17 +735,14 @@ impl System {
     fn reference4_from(&self, phi: &[F4; MAX_BASIS]) -> F4 {
         let mut rho = [0.0; LANES];
         for r in &self.refs {
-            for (i, &bi) in r.s_idx.iter().enumerate() {
-                for (j, &bj) in r.s_idx.iter().enumerate() {
-                    let f = r.s_factor * r.s_inv[i][j];
-                    for l in 0..LANES {
-                        rho[l] += f * phi[bi][l] * phi[bj][l];
+            for c in 0..r.ncomp {
+                for (i, &fi) in r.firsts.iter().enumerate() {
+                    for (j, &fj) in r.firsts.iter().enumerate() {
+                        let m = r.m[i][j];
+                        for l in 0..LANES {
+                            rho[l] += m * phi[fi + c][l] * phi[fj + c][l];
+                        }
                     }
-                }
-            }
-            for &b in &r.p_idx {
-                for l in 0..LANES {
-                    rho[l] += r.p_occ * phi[b][l] * phi[b][l];
                 }
             }
         }
@@ -740,34 +820,31 @@ impl System {
     }
 }
 
-fn invert_small(m: &Mat) -> Vec<Vec<f32>> {
-    // Gauss-Jordan on a tiny matrix (1x1 or 2x2 here)
-    let n = m.n;
-    let mut a: Vec<Vec<f64>> = (0..n)
-        .map(|i| (0..n).map(|j| m.get(i, j)).collect())
-        .collect();
-    let mut inv: Vec<Vec<f64>> = (0..n)
-        .map(|i| (0..n).map(|j| (i == j) as u8 as f64).collect())
-        .collect();
-    for c in 0..n {
-        let d = a[c][c];
-        for k in 0..n {
-            a[c][k] /= d;
-            inv[c][k] /= d;
-        }
-        for r in 0..n {
-            if r != c {
-                let f = a[r][c];
-                for k in 0..n {
-                    a[r][k] -= f * a[c][k];
-                    inv[r][k] -= f * inv[c][k];
-                }
+/// L^-1 for the Cholesky factor of a small symmetric positive definite
+/// matrix (S = L L^T); its rows give orthonormal combinations in order.
+fn inverse_cholesky(s: &Mat) -> Vec<Vec<f64>> {
+    let n = s.n;
+    let mut l = vec![vec![0.0f64; n]; n];
+    for i in 0..n {
+        for j in 0..=i {
+            let sum: f64 = (0..j).map(|k| l[i][k] * l[j][k]).sum();
+            if i == j {
+                l[i][i] = (s.get(i, i) - sum).sqrt();
+            } else {
+                l[i][j] = (s.get(i, j) - sum) / l[j][j];
             }
         }
     }
-    inv.into_iter()
-        .map(|r| r.into_iter().map(|v| v as f32).collect())
-        .collect()
+    // Forward substitution for the inverse of the lower triangle
+    let mut inv = vec![vec![0.0f64; n]; n];
+    for c in 0..n {
+        for i in c..n {
+            let rhs = if i == c { 1.0 } else { 0.0 };
+            let sum: f64 = (c..i).map(|k| l[i][k] * inv[k][c]).sum();
+            inv[i][c] = (rhs - sum) / l[i][i];
+        }
+    }
+    inv
 }
 
 /// C2v labels for water (basis: O 1s, 2s, 2px, 2py, 2pz, H1, H2).
@@ -885,6 +962,57 @@ mod tests {
             let o = s.orbital(s.scf.n_occupied - 1, p);
             assert!(close(o4[l], o, 1.0), "orbital {} vs {o}", o4[l]);
         }
+    }
+
+    /// The sulfur basis (with its 3sp shell) on H2S at the experimental
+    /// geometry (S-H 1.336 Å, 92.1°).
+    #[test]
+    fn hydrogen_sulfide() {
+        let (r, half) = (1.336 * ANGSTROM, 92.1f64.to_radians() / 2.0);
+        let mut shells = sto3g_shells(16, [0.0; 3]);
+        shells.extend(sto3g_shells(1, [r * half.sin(), 0.0, -r * half.cos()]));
+        shells.extend(sto3g_shells(1, [-r * half.sin(), 0.0, -r * half.cos()]));
+        let mut first = 0;
+        for sh in &mut shells {
+            sh.first = first;
+            first += sh.comps().len();
+        }
+        let nuclei = [
+            Nucleus {
+                pos: [0.0; 3],
+                charge: 16.0,
+            },
+            Nucleus {
+                pos: shells[5].center,
+                charge: 1.0,
+            },
+            Nucleus {
+                pos: shells[6].center,
+                charge: 1.0,
+            },
+        ];
+        let res = crate::scf::rhf(&shells, &nuclei, 18);
+        println!("H2S STO-3G: E = {:.6}", res.total_energy);
+        assert!(res.converged);
+        assert!(
+            (res.total_energy + 394.31).abs() < 0.01,
+            "{}",
+            res.total_energy
+        );
+    }
+
+    #[test]
+    fn sulfuric_acid_converges() {
+        let s = Job::new(Builtin::SulfuricAcid).run();
+        println!(
+            "H2SO4 STO-3G: E = {:.6}, {} iterations, {} basis functions",
+            s.scf.total_energy,
+            s.scf.iterations,
+            s.orbital_count()
+        );
+        assert!(s.scf.converged);
+        assert_eq!(s.scf.n_occupied, 25);
+        assert_eq!(s.orbital_count(), 31);
     }
 
     #[test]

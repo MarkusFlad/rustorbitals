@@ -29,6 +29,9 @@ SELECTION = [
     "H2CO_difference",
     "C6H6_density",
     "C6H6_homo",
+    "H2SO4_density",
+    "H2SO4_difference",
+    "H2SO4_homo",
 ]
 
 

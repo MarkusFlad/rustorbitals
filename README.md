@@ -5,7 +5,7 @@
 **▶ Live im Browser: <https://markusflad.github.io/rustorbitals/>**
 
 Interaktive 3D-Darstellung von Elektronendichte, Differenzdichte und
-Molekülorbitalen für H₂, H₂O, NH₃, CH₄, C₂H₄, H₂CO und C₆H₆, komplett in Rust gerechnet und als
+Molekülorbitalen für H₂, H₂O, NH₃, CH₄, C₂H₄, H₂CO, C₆H₆ und H₂SO₄, komplett in Rust gerechnet und als
 WebAssembly im Browser ausgeführt. Keine Crates, kein wasm-bindgen: Die
 Rust-Seite exportiert eine schlanke `extern "C"`-API, JavaScript kopiert nur
 den Framebuffer ins Canvas und leitet Ereignisse weiter.
@@ -26,6 +26,8 @@ Alle Bilder stammen direkt aus dem Rust-Renderer (`python3 tools/screenshots.py`
 | NH₃: freies Elektronenpaar (HOMO) | CH₄: Elektronendichte | C₂H₄: π-Bindung (HOMO) |
 | ![H₂CO Differenzdichte](docs/screenshots/h2co_difference.png) | ![C₆H₆ Dichte](docs/screenshots/c6h6_density.png) | ![C₆H₆ HOMO](docs/screenshots/c6h6_homo.png) |
 | H₂CO: Differenzdichte | C₆H₆: Elektronendichte | C₆H₆: π-Orbital (HOMO) |
+| ![H₂SO₄ Dichte](docs/screenshots/h2so4_density.png) | ![H₂SO₄ Differenzdichte](docs/screenshots/h2so4_difference.png) | ![H₂SO₄ HOMO](docs/screenshots/h2so4_homo.png) |
+| H₂SO₄: Elektronendichte | H₂SO₄: Differenzdichte – Schwefel gibt Ladung ab | H₂SO₄: freie Elektronenpaare am S=O-Sauerstoff (HOMO) |
 
 ## Physik
 
@@ -54,8 +56,9 @@ Eine vollständige, kleine Quantenchemie-Rechnung in Rust:
   Primitiv- und Schwarz-Screening; schrittweise ausführbar
 - `scf.rs`: Jacobi-Eigenlöser, symmetrische Orthogonalisierung,
   Roothaan-Hall-SCF mit DIIS
-- `molecule.rs`: STO-3G-Daten für H, C, N, O, eingebaute Geometrien
-  (experimentell), Referenzdichte freier Atome, Orbitalnamen
+- `molecule.rs`: STO-3G-Daten für H, C, N, O, S, eingebaute Geometrien
+  (experimentell), Referenzdichte freier Atome (Schalen in Aufbau-
+  Reihenfolge orthogonalisiert, Grundzustandsbesetzung kugelgemittelt), Orbitalnamen
   (C₂v für Wasser, σ/π für ebene Moleküle, sonst durchnummeriert)
 
 Geprüft gegen Literaturwerte (Eₕ):
@@ -68,6 +71,16 @@ Geprüft gegen Literaturwerte (Eₕ):
 | H₂CO | 12 | −112,3538 | 16 ms |
 | C₂H₄ | 14 | −77,0721 | 28 ms |
 | C₆H₆ | 36 | −227,8906 | 0,8 s in 24 Schritten |
+| H₂SO₄ | 31 | −689,2356 | 0,3 s in 9 Schritten |
+
+Die STO-3G-Daten (H, C, N, O, S) stammen aus der
+[Basis Set Exchange](https://www.basissetexchange.org/) (MolSSI, Daten aus
+Gaussian 09). Schwefel hat eine zusätzliche 3sp-Schale; geprüft an H₂S
+(−394,3115 Eₕ). Für H₂SO₄ gibt es keinen Literaturwert in dieser Basis, der
+Wert dient in den Tests als Regressionswert. Die Geometrie ist die
+Gasphasenstruktur aus Mikrowellenspektren (C₂-Symmetrie). Die
+Elektronenzahl auf dem Gitter fällt bei H₂SO₄ um 0,5 % zu niedrig aus, weil
+das Gitter das sehr kompakte 1s-Orbital des Schwefels nicht ganz auflöst.
 
 Im Browser läuft die Rechnung in Schritten von je ca. 120 000
 Primitivquartetten (`mol_compute_step`), damit die Seite reagiert und einen
