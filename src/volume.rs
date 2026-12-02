@@ -5,6 +5,15 @@
 //! this crate: [`Grid::new`] fixes the geometry, [`Grid::fill_layers`] samples
 //! any range of z layers, and [`Volume::from_data`] assembles the layers and
 //! computes the statistics. [`Volume::build`] does all three in one go.
+//!
+//! Fields are evaluated four points at a time along x (see [`crate::lanes`]),
+//! which the compiler turns into SIMD instructions where available.
+
+use crate::lanes::{F4, LANES};
+
+/// A scalar field evaluated at four points `(xs[i], y, z)` at once,
+/// positions in bohr.
+pub type Field4<'a> = &'a dyn Fn(F4, f32, f32) -> F4;
 
 /// Which scalar field is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,27 +124,28 @@ impl Grid {
     }
 
     /// Sample `field` on the z layers `k0..k1` and append the values to `out`
-    /// (x fastest, then y, then z).
+    /// (x fastest, then y, then z). Points are evaluated four at a time
+    /// along x; the last group of a row may extend past the grid and its
+    /// extra values are dropped.
     ///
     /// # Arguments
-    /// * `field` – scalar field to sample, position in bohr.
+    /// * `field` – four-lane scalar field to sample.
     /// * `k0`, `k1` – half-open range of z layers; clamped to the grid.
     /// * `out` – receives `layer_len() * (k1 - k0)` values.
-    pub fn fill_layers(
-        &self,
-        field: &dyn Fn([f32; 3]) -> f32,
-        k0: usize,
-        k1: usize,
-        out: &mut Vec<f32>,
-    ) {
+    pub fn fill_layers(&self, field: Field4, k0: usize, k1: usize, out: &mut Vec<f32>) {
         let [nx, ny, nz] = self.n;
         let h = self.spacing;
         for k in k0.min(nz)..k1.min(nz) {
             let z = self.min[2] + k as f32 * h;
             for j in 0..ny {
                 let y = self.min[1] + j as f32 * h;
-                for i in 0..nx {
-                    out.push(field([self.min[0] + i as f32 * h, y, z]));
+                for i in (0..nx).step_by(LANES) {
+                    let mut xs = [0.0; LANES];
+                    for (l, x) in xs.iter_mut().enumerate() {
+                        *x = self.min[0] + (i + l) as f32 * h;
+                    }
+                    let v = field(xs, y, z);
+                    out.extend_from_slice(&v[..LANES.min(nx - i)]);
                 }
             }
         }
@@ -176,10 +186,10 @@ impl Volume {
     /// [`MARGIN`] (all three steps of the module description at once).
     ///
     /// # Arguments
-    /// * `field` – scalar field to sample, position in bohr.
+    /// * `field` – four-lane scalar field to sample.
     /// * `lo`, `hi` – bounding box of the nuclei in bohr.
     /// * `draft` – use the coarse draft grid.
-    pub fn build(field: &dyn Fn([f32; 3]) -> f32, lo: [f32; 3], hi: [f32; 3], draft: bool) -> Self {
+    pub fn build(field: Field4, lo: [f32; 3], hi: [f32; 3], draft: bool) -> Self {
         let grid = Grid::new(lo, hi, draft);
         let mut data = Vec::with_capacity(grid.len());
         grid.fill_layers(field, 0, grid.n[2], &mut data);
@@ -337,9 +347,9 @@ mod tests {
 
     #[test]
     fn layers_in_pieces_equal_one_pass() {
-        let field = |p: [f32; 3]| {
+        let field = crate::lanes::per_lane(|p: [f32; 3]| {
             (-(p[0] * p[0] + 2.0 * p[1] * p[1] + 0.5 * p[2] * p[2])).exp() - 0.1 * p[0]
-        };
+        });
         let grid = Grid::new([-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], true);
         let whole = Volume::build(&field, [-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], true);
         let mut pieces = Vec::new();

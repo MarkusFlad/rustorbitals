@@ -4,6 +4,8 @@
 
 use std::f32::consts::PI;
 
+use crate::lanes::{exp4, sqrt4, F4, LANES};
+
 /// Approximate wave function used for the molecule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Model {
@@ -130,9 +132,114 @@ pub fn atomic_density(r: f32, p: [f32; 3]) -> f32 {
     a * a + b * b
 }
 
+// ------------------------------------------- four points at a time ----
+//
+// Same formulas as above for four points (xs[i], y, z), written as lane
+// loops that the compiler vectorises (see `crate::lanes`).
+
+/// The two 1s orbitals a and b at four points.
+#[inline(always)]
+fn orbitals4(zeta: f32, r: f32, xs: F4, y: f32, z: f32) -> (F4, F4) {
+    let yz = y * y + z * z;
+    let (mut da, mut db) = ([0.0; LANES], [0.0; LANES]);
+    for i in 0..LANES {
+        let xa = xs[i] + 0.5 * r;
+        let xb = xs[i] - 0.5 * r;
+        da[i] = xa * xa + yz;
+        db[i] = xb * xb + yz;
+    }
+    let (ra, rb) = (sqrt4(da), sqrt4(db));
+    let (mut ea, mut eb) = ([0.0; LANES], [0.0; LANES]);
+    for i in 0..LANES {
+        ea[i] = -zeta * ra[i];
+        eb[i] = -zeta * rb[i];
+    }
+    let (mut a, mut b) = (exp4(ea), exp4(eb));
+    let norm = (zeta * zeta * zeta / PI).sqrt();
+    for i in 0..LANES {
+        a[i] *= norm;
+        b[i] *= norm;
+    }
+    (a, b)
+}
+
+/// [`density`] at four points `(xs[i], y, z)`.
+///
+/// # Arguments
+/// * `model`, `zeta`, `r`, `s` – as for [`density`].
+/// * `xs` – x coordinates in bohr.
+/// * `y`, `z` – shared y and z coordinates in bohr.
+pub fn density4(model: Model, zeta: f32, r: f32, s: f32, xs: F4, y: f32, z: f32) -> F4 {
+    let (a, b) = orbitals4(zeta, r, xs, y, z);
+    let mut out = [0.0; LANES];
+    for i in 0..LANES {
+        out[i] = match model {
+            Model::HeitlerLondon => {
+                (a[i] * a[i] + b[i] * b[i] + 2.0 * s * a[i] * b[i]) / (1.0 + s * s)
+            }
+            Model::MolecularOrbital => (a[i] + b[i]) * (a[i] + b[i]) / (1.0 + s),
+        };
+    }
+    out
+}
+
+/// [`sigma_orbital`] at four points `(xs[i], y, z)`.
+///
+/// # Arguments
+/// * `gerade`, `zeta`, `r`, `s` – as for [`sigma_orbital`].
+/// * `xs` – x coordinates in bohr.
+/// * `y`, `z` – shared y and z coordinates in bohr.
+pub fn sigma_orbital4(gerade: bool, zeta: f32, r: f32, s: f32, xs: F4, y: f32, z: f32) -> F4 {
+    let (a, b) = orbitals4(zeta, r, xs, y, z);
+    let (sign, norm) = if gerade {
+        (1.0, 1.0 / (2.0 * (1.0 + s)).sqrt())
+    } else {
+        (-1.0, 1.0 / (2.0 * (1.0 - s)).sqrt())
+    };
+    let mut out = [0.0; LANES];
+    for i in 0..LANES {
+        out[i] = (a[i] + sign * b[i]) * norm;
+    }
+    out
+}
+
+/// [`atomic_density`] at four points `(xs[i], y, z)`.
+///
+/// # Arguments
+/// * `r` – internuclear distance in bohr.
+/// * `xs` – x coordinates in bohr.
+/// * `y`, `z` – shared y and z coordinates in bohr.
+pub fn atomic_density4(r: f32, xs: F4, y: f32, z: f32) -> F4 {
+    let (a, b) = orbitals4(1.0, r, xs, y, z);
+    let mut out = [0.0; LANES];
+    for i in 0..LANES {
+        out[i] = a[i] * a[i] + b[i] * b[i];
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn four_lanes_match_scalar() {
+        let (z, r) = (1.166, 1.406);
+        let s = overlap(z, r);
+        let xs = [-2.3, -0.7, 0.0, 1.9];
+        for model in [Model::HeitlerLondon, Model::MolecularOrbital] {
+            let d4 = density4(model, z, r, s, xs, 0.4, -0.2);
+            let a4 = atomic_density4(r, xs, 0.4, -0.2);
+            let o4 = sigma_orbital4(false, z, r, s, xs, 0.4, -0.2);
+            for i in 0..4 {
+                let p = [xs[i], 0.4, -0.2];
+                let close = |a: f32, b: f32| (a - b).abs() <= 1e-6 * b.abs().max(1e-3);
+                assert!(close(d4[i], density(model, z, r, s, p)));
+                assert!(close(a4[i], atomic_density(r, p)));
+                assert!(close(o4[i], sigma_orbital(false, z, r, s, p)));
+            }
+        }
+    }
 
     #[test]
     fn overlap_limits() {

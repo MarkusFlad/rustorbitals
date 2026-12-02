@@ -87,6 +87,8 @@ Bindungswinkel live verändern.
 
 - `src/physics.rs` – H₂-Slater-Modelle
 - `src/gaussian.rs`, `src/eri.rs`, `src/scf.rs`, `src/molecule.rs` – Hartree-Fock
+- `src/lanes.rs` – Vier-Spur-Hilfsfunktionen und eine verzweigungsfreie
+  `exp`-Näherung, die der Compiler in SIMD-Befehle übersetzt
 - `src/volume.rs` – Gitter (96 Punkte auf 8 bohr, 56 im Entwurfsmodus,
   bei großen Molekülen auf 1,6 Mio. Punkte begrenzt),
   trilineare Interpolation, Gradient, Bounding-Box für Empty-Space-Skipping
@@ -125,6 +127,32 @@ echten Moduls.
 - `tools/screenshots.py` – erzeugt die Screenshots in `docs/screenshots/`
 - `.github/workflows/ci.yml` – CI und Deployment auf GitHub Pages
 
+## SIMD
+
+Der Gitteraufbau – die Wartezeit beim Wechsel von Molekül oder Darstellung –
+wertet die Felder vier Punkte gleichzeitig aus. Der Code ist dabei
+gewöhnliches Rust über `[f32; 4]` (`src/lanes.rs`), kein handgeschriebener
+SIMD-Code: LLVM macht daraus 128-Bit-Vektorbefehle, im Browser WebAssembly
+`simd128`, nativ SSE, und unter DOS bliebe es normaler skalarer Code. Weil
+Rust Gleitkomma-Operationen weder umordnet noch zusammenfasst, rechnet jede
+Spur exakt dasselbe wie die skalare Schleife.
+
+`exp` gibt es nicht als Vektorbefehl, und der Bibliotheksaufruf verhindert
+die Vektorisierung. Deshalb ersetzt eine eigene Näherung (Cody-Waite-
+Reduktion, Polynom 6. Grades, Exponent direkt in die Bits geschrieben,
+relativer Fehler unter 3·10⁻⁷) die Funktion in den heißen Schleifen.
+
+`build.sh` und die CI bauen zwei Module: `rustorbitals.wasm` (läuft überall)
+und `rustorbitals_simd.wasm` (mit `-C target-feature=+simd128`). Die Seite
+prüft beim Start mit einem winzigen Testmodul, ob der Browser SIMD kann, und
+lädt dann das passende; unter „Engine“ steht, was läuft. Der Smoke-Test
+prüft in der CI, dass beide Module Byte für Byte dieselben Bilder liefern.
+
+Gemessen nativ (SSE, ein Kern) wurde der Gitteraufbau 1,5- bis 3-mal
+schneller, z. B. Benzol-Dichte 529 → 235 ms; im Browser zeigt der Smoke-Test
+in der CI die Zeiten beider Module. Das Raymarching beim Drehen ist bewusst
+nicht vektorisiert (siehe [docs/RAYMARCHING.md](docs/RAYMARCHING.md)).
+
 ## Bauen und starten
 
 ```sh
@@ -138,7 +166,7 @@ Tests, native Vorschau und WASM-Smoke-Test:
 ```sh
 cargo test --release
 cargo run --release --bin preview /tmp
-node tests/wasm_smoke.mjs www/rustorbitals.wasm
+node tests/wasm_smoke.mjs www/rustorbitals.wasm www/rustorbitals_simd.wasm
 ```
 
 ## CI und GitHub Pages
@@ -148,14 +176,16 @@ Request:
 
 - **Rust:** `cargo fmt`, `clippy -D warnings`, `cargo doc`, alle Tests und
   ein nativer Render aller Moleküle (Bilder als Artefakt `native-frames`)
-- **WebAssembly:** Build für `wasm32-unknown-unknown`, Smoke-Test in Node
+- **WebAssembly:** Build für `wasm32-unknown-unknown`, einmal normal und
+  einmal mit SIMD, Smoke-Test beider Module in Node
   (lädt das Modul ohne Imports wie die Webseite, rechnet alle Moleküle und
   vergleicht die Energien mit den STO-3G-Literaturwerten, prüft außerdem die
-  Aufteilung auf zwei Instanzen gegen das serielle Bild), Syntaxcheck von
+  Aufteilung auf zwei Instanzen gegen das serielle Bild und vergleicht die
+  Bilder beider Module), Syntaxcheck von
   `main.js` und `worker.js`, Zusammenstellen der Seite
 
 Bei einem Push auf den Default-Branch wird die Seite mit dem frisch gebauten
-`rustorbitals.wasm` auf GitHub Pages veröffentlicht. Die `.wasm`-Datei wird nicht
+`rustorbitals.wasm` und `rustorbitals_simd.wasm` auf GitHub Pages veröffentlicht. Die `.wasm`-Dateien werden nicht
 committet (`.gitignore`). Einmalig nötig: *Settings → Pages → Source:
 „GitHub Actions“*.
 

@@ -57,8 +57,15 @@ jobs:
           node-version: 22
       - name: Build (cargo, wasm32-unknown-unknown)
         run: cargo build --release --lib --target wasm32-unknown-unknown
-      - name: Smoke test (all molecules, energies, frames)
-        run: node tests/wasm_smoke.mjs target/wasm32-unknown-unknown/release/rustorbitals.wasm
+      - name: Build with SIMD (simd128)
+        env:
+          RUSTFLAGS: -C target-feature=+simd128
+        run: cargo build --release --lib --target wasm32-unknown-unknown --target-dir target/simd
+      - name: Smoke test both builds (molecules, energies, frames, identical results)
+        run: >
+          node tests/wasm_smoke.mjs
+          target/wasm32-unknown-unknown/release/rustorbitals.wasm
+          target/simd/wasm32-unknown-unknown/release/rustorbitals.wasm
       - name: Check the web page scripts
         run: |
           node --check www/main.js
@@ -68,6 +75,7 @@ jobs:
           mkdir -p _site/screenshots
           cp www/index.html www/main.js www/worker.js _site/
           cp target/wasm32-unknown-unknown/release/rustorbitals.wasm _site/
+          cp target/simd/wasm32-unknown-unknown/release/rustorbitals.wasm _site/rustorbitals_simd.wasm
           cp docs/screenshots/*.png _site/screenshots/
           ls -l _site
       - uses: actions/upload-artifact@v4

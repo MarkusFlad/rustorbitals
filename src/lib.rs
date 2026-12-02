@@ -13,6 +13,7 @@
 
 pub mod eri;
 pub mod gaussian;
+pub mod lanes;
 pub mod molecule;
 pub mod physics;
 pub mod render;
@@ -22,7 +23,7 @@ pub mod volume;
 use std::sync::Mutex;
 
 use molecule::{Builtin, Job, Species, System, WATER_ANGLE_DEG, WATER_OH_BOHR};
-use physics::{atomic_density, density, overlap, sigma_orbital, Model};
+use physics::{atomic_density4, density4, overlap, sigma_orbital4, Model};
 use render::{Atom, Camera};
 use volume::{Grid, Mode, Volume};
 
@@ -361,30 +362,32 @@ impl Viewer {
         (lo, hi)
     }
 
-    /// Run `f` with the scalar field for the current parameters.
-    fn with_field<R>(&self, f: impl FnOnce(&dyn Fn([f32; 3]) -> f32) -> R) -> R {
+    /// Run `f` with the (four-lane) scalar field for the current parameters.
+    fn with_field<R>(&self, f: impl FnOnce(volume::Field4) -> R) -> R {
         let p = self.params;
         match self.system() {
             None => {
                 let s = overlap(p.zeta, p.distance);
                 let (model, zeta, r) = (p.model, p.zeta, p.distance);
                 match p.mode {
-                    Mode::Density => f(&|x| density(model, zeta, r, s, x)),
-                    Mode::Difference => {
-                        f(&|x| density(model, zeta, r, s, x) - atomic_density(r, x))
-                    }
+                    Mode::Density => f(&|xs, y, z| density4(model, zeta, r, s, xs, y, z)),
+                    Mode::Difference => f(&|xs, y, z| {
+                        let d = density4(model, zeta, r, s, xs, y, z);
+                        let a = atomic_density4(r, xs, y, z);
+                        [d[0] - a[0], d[1] - a[1], d[2] - a[2], d[3] - a[3]]
+                    }),
                     Mode::Orbital => {
                         let g = p.orbital == 0;
-                        f(&|x| sigma_orbital(g, zeta, r, s, x))
+                        f(&|xs, y, z| sigma_orbital4(g, zeta, r, s, xs, y, z))
                     }
                 }
             }
             Some(sys) => {
                 let orb = p.orbital.min(sys.orbital_count() - 1);
                 match p.mode {
-                    Mode::Density => f(&|x| sys.density(x)),
-                    Mode::Difference => f(&|x| sys.difference(x)),
-                    Mode::Orbital => f(&|x| sys.orbital(orb, x)),
+                    Mode::Density => f(&|xs, y, z| sys.density4(xs, y, z)),
+                    Mode::Difference => f(&|xs, y, z| sys.difference4(xs, y, z)),
+                    Mode::Orbital => f(&|xs, y, z| sys.orbital4(orb, xs, y, z)),
                 }
             }
         }

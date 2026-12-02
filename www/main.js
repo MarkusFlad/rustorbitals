@@ -80,7 +80,15 @@ class Pool {
   }
 }
 
-compileWasm("rustorbitals.wasm").then(async (module) => {
+// Tiny module with one SIMD instruction (i8x16.splat): valid only where the
+// browser supports WebAssembly SIMD
+const simdSupported = WebAssembly.validate(new Uint8Array([
+  0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 8, 1, 6, 0, 65, 0, 253, 15, 11,
+]));
+// Both builds compute identical results; the SIMD one is faster
+const wasmFile = simdSupported ? "rustorbitals_simd.wasm" : "rustorbitals.wasm";
+
+compileWasm(wasmFile).then(async (module) => {
   const instance = await WebAssembly.instantiate(module, {});
   const x = instance.exports;
   const canvas = $("view");
@@ -106,6 +114,8 @@ compileWasm("rustorbitals.wasm").then(async (module) => {
       .catch((err) => console.warn("workers unavailable, rendering on one core:", err));
   }
   const parallel = () => pool !== null && useWorkers;
+  const engineText = () => (simdSupported ? "WebAssembly SIMD" : "WebAssembly") +
+    ` · ${parallel() ? pool.size + " workers" : "1 core"}`;
 
   // Hand the viewer state (and a new Hartree-Fock result) to all workers
   function syncWorkers() {
@@ -317,6 +327,7 @@ compileWasm("rustorbitals.wasm").then(async (module) => {
   // (asking for it earlier would build the volume here on one core)
   let statsPrefix = "";
   function showStats() {
+    $("engine").textContent = `Engine: ${engineText()}`;
     if (!x.mol_ready()) return;
     let check = "…";
     if (x.mol_volume_current()) {
@@ -385,5 +396,5 @@ compileWasm("rustorbitals.wasm").then(async (module) => {
   requestFrame(1);
 }).catch((err) => {
   document.body.insertAdjacentHTML("beforeend",
-    `<p style="color:#f88">Could not load rustorbitals.wasm: ${err}</p>`);
+    `<p style="color:#f88">Could not load ${wasmFile}: ${err}</p>`);
 });

@@ -48,7 +48,10 @@ weit vergrößert, dass höchstens 1,6 Mio. Punkte entstehen (Benzol:
 157 × 146 × 73 Punkte, Abstand 0,112 bohr). Beim Ziehen eines Reglers gilt
 ein grobes Entwurfsgitter mit höchstens 0,3 Mio. Punkten.
 
-`Grid::fill_layers` wertet einen beliebigen Bereich von z-Schichten aus.
+`Grid::fill_layers` wertet einen beliebigen Bereich von z-Schichten aus,
+jeweils vier benachbarte Punkte entlang x gleichzeitig. Diese Schleifen über
+`[f32; 4]` übersetzt der Compiler in SIMD-Befehle (siehe `src/lanes.rs` und
+den Abschnitt „SIMD“ im README).
 Damit können mehrere Instanzen (Web Worker) je einen Teil berechnen;
 `Volume::from_data` setzt die Schichten zusammen und bestimmt Maximum,
 Minimum und die Integrale (Elektronenzahl bzw. Norm des Orbitals).
@@ -253,5 +256,11 @@ als aus.
 - **Genauigkeit des Gitters.** Die Flächen stammen aus dem interpolierten
   Gitter, nicht aus dem exakten Feld. Direkt an den Kernen (Spitze der
   Dichte) wird die Dichte dadurch etwas geglättet.
-- **SIMD.** Mehrere Strahlen gleichzeitig mit SIMD-Befehlen (WebAssembly
-  SIMD, auf dem Pentium nicht verfügbar) wären ein weiterer Faktor.
+- **SIMD beim Raymarching.** Der Gitteraufbau nutzt bereits SIMD, das
+  Raymarching nicht. Vier Strahlen gleichzeitig zu verfolgen brächte
+  geschätzt nur Faktor 1,3–1,8: Die Strahlen sind unterschiedlich lang,
+  treffen Flächen an verschiedenen Stellen und brechen unterschiedlich früh
+  ab, sodass ein Paket immer auf den langsamsten wartet. Außerdem liest die
+  trilineare Interpolation an acht verstreuten Gitterstellen, und dafür hat
+  WebAssembly-SIMD keinen Sammel-Ladebefehl. Mehrere Kerne (Web Worker)
+  bringen hier deutlich mehr.

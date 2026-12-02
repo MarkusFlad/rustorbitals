@@ -4,6 +4,7 @@
 
 use crate::eri::{EriJob, Shell};
 use crate::gaussian::{overlap, Basis, P3};
+use crate::lanes::{gauss4, F4, LANES};
 use crate::scf::{nuclear_repulsion, one_electron, scf, Mat, Nucleus, ScfResult};
 
 /// Bohr per ångström (conversion factor for geometries given in Å).
@@ -580,6 +581,133 @@ impl System {
         rho
     }
 
+    /// Basis function values at four points `(xs[l], y, z)` into
+    /// `phi[..n]`, one lane per point.
+    #[inline]
+    fn basis_values4(&self, xs: F4, y: f32, z: f32, phi: &mut [F4; MAX_BASIS]) {
+        let mut ek = [[0.0f32; LANES]; 3];
+        let mut skip = false;
+        for sh in &self.grid_shells {
+            let mut dx = [0.0; LANES];
+            for l in 0..LANES {
+                dx[l] = xs[l] - sh.center[0];
+            }
+            let dy = y - sh.center[1];
+            let dz = z - sh.center[2];
+            if !sh.shares_prev {
+                let mut r2 = [0.0; LANES];
+                for l in 0..LANES {
+                    r2[l] = dx[l] * dx[l] + dy * dy + dz * dz;
+                }
+                // Skip the exponentials when all four points are far away
+                skip = r2.iter().all(|&v| sh.min_exp * v > 40.0);
+                if !skip {
+                    for k in 0..3 {
+                        ek[k] = gauss4(sh.exps[k], r2);
+                    }
+                }
+            }
+            let mut radial = [0.0; LANES];
+            if !skip {
+                for l in 0..LANES {
+                    radial[l] =
+                        sh.coefs[0] * ek[0][l] + sh.coefs[1] * ek[1][l] + sh.coefs[2] * ek[2][l];
+                }
+            }
+            if sh.l == 0 {
+                phi[sh.first] = radial;
+            } else {
+                for l in 0..LANES {
+                    phi[sh.first][l] = dx[l] * radial[l];
+                    phi[sh.first + 1][l] = dy * radial[l];
+                    phi[sh.first + 2][l] = dz * radial[l];
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn mo4(&self, i: usize, phi: &[F4; MAX_BASIS]) -> F4 {
+        let c = &self.coefs[i * self.n..(i + 1) * self.n];
+        let mut psi = [0.0; LANES];
+        for (cm, p) in c.iter().zip(phi.iter()) {
+            for l in 0..LANES {
+                psi[l] += cm * p[l];
+            }
+        }
+        psi
+    }
+
+    fn density4_from(&self, phi: &[F4; MAX_BASIS]) -> F4 {
+        let mut rho = [0.0; LANES];
+        for i in 0..self.scf.n_occupied {
+            let psi = self.mo4(i, phi);
+            for l in 0..LANES {
+                rho[l] += 2.0 * psi[l] * psi[l];
+            }
+        }
+        rho
+    }
+
+    fn reference4_from(&self, phi: &[F4; MAX_BASIS]) -> F4 {
+        let mut rho = [0.0; LANES];
+        for r in &self.refs {
+            for (i, &bi) in r.s_idx.iter().enumerate() {
+                for (j, &bj) in r.s_idx.iter().enumerate() {
+                    let f = r.s_factor * r.s_inv[i][j];
+                    for l in 0..LANES {
+                        rho[l] += f * phi[bi][l] * phi[bj][l];
+                    }
+                }
+            }
+            for &b in &r.p_idx {
+                for l in 0..LANES {
+                    rho[l] += r.p_occ * phi[b][l] * phi[b][l];
+                }
+            }
+        }
+        rho
+    }
+
+    /// [`System::orbital`] at four points `(xs[l], y, z)`.
+    ///
+    /// # Arguments
+    /// * `i` – orbital index, 0 = lowest energy.
+    /// * `xs` – x coordinates in bohr.
+    /// * `y`, `z` – shared y and z coordinates in bohr.
+    pub fn orbital4(&self, i: usize, xs: F4, y: f32, z: f32) -> F4 {
+        let mut phi = [[0.0f32; LANES]; MAX_BASIS];
+        self.basis_values4(xs, y, z, &mut phi);
+        self.mo4(i, &phi)
+    }
+
+    /// [`System::density`] at four points `(xs[l], y, z)`.
+    ///
+    /// # Arguments
+    /// * `xs` – x coordinates in bohr.
+    /// * `y`, `z` – shared y and z coordinates in bohr.
+    pub fn density4(&self, xs: F4, y: f32, z: f32) -> F4 {
+        let mut phi = [[0.0f32; LANES]; MAX_BASIS];
+        self.basis_values4(xs, y, z, &mut phi);
+        self.density4_from(&phi)
+    }
+
+    /// [`System::difference`] at four points `(xs[l], y, z)`.
+    ///
+    /// # Arguments
+    /// * `xs` – x coordinates in bohr.
+    /// * `y`, `z` – shared y and z coordinates in bohr.
+    pub fn difference4(&self, xs: F4, y: f32, z: f32) -> F4 {
+        let mut phi = [[0.0f32; LANES]; MAX_BASIS];
+        self.basis_values4(xs, y, z, &mut phi);
+        let (d, r) = (self.density4_from(&phi), self.reference4_from(&phi));
+        let mut out = [0.0; LANES];
+        for l in 0..LANES {
+            out[l] = d[l] - r[l];
+        }
+        out
+    }
+
     /// Value of molecular orbital `i`.
     ///
     /// # Arguments
@@ -738,6 +866,25 @@ mod tests {
             (Species::B1, 1),
         ];
         assert_eq!(&s.labels[..5], &want);
+    }
+
+    #[test]
+    fn four_lanes_match_scalar() {
+        let s = Job::new(Builtin::Formaldehyde).run();
+        let xs = [-2.1, -0.3, 0.05, 1.7];
+        let (y, z) = (0.6, -0.25);
+        let d4 = s.density4(xs, y, z);
+        let f4 = s.difference4(xs, y, z);
+        let o4 = s.orbital4(s.scf.n_occupied - 1, xs, y, z);
+        for l in 0..4 {
+            let p = [xs[l], y, z];
+            let close = |a: f32, b: f32, scale: f32| (a - b).abs() <= 2e-5 * scale;
+            let d = s.density(p);
+            assert!(close(d4[l], d, d.max(1.0)), "density {} vs {d}", d4[l]);
+            assert!(close(f4[l], s.difference(p), d.max(1.0)));
+            let o = s.orbital(s.scf.n_occupied - 1, p);
+            assert!(close(o4[l], o, 1.0), "orbital {} vs {o}", o4[l]);
+        }
     }
 
     #[test]
