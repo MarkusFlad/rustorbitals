@@ -11,7 +11,7 @@ Rust-Seite exportiert eine schlanke `extern "C"`-API, JavaScript kopiert nur
 den Framebuffer ins Canvas und leitet Ereignisse weiter.
 
 <p align="center">
-  <a href="https://markusflad.github.io/rustorbitals/"><img src="docs/screenshots/app.png" width="360" alt="Die Webanwendung mit dem π-HOMO von Benzol"></a>
+  <a href="https://markusflad.github.io/rustorbitals/"><img src="docs/screenshots/app.png" width="720" alt="Die Webanwendung mit dem π-HOMO von Benzol"></a>
 </p>
 
 ## Screenshots
@@ -132,5 +132,9 @@ Bei einem Push auf den Default-Branch wird die Seite mit dem frisch gebauten
 committet (`.gitignore`). Einmalig nötig: *Settings → Pages → Source:
 „GitHub Actions“*.
 
-Während des Drehens wird mit 3×3-Pixelblöcken gerendert, beim Ziehen eines
+Die Ansicht passt sich der Fenstergröße an: Auf breiten Bildschirmen stehen
+die Regler neben dem Bild, auf schmalen darunter. Die Renderauflösung folgt
+der Größe des Bildbereichs (auch auf High-DPI-Displays), ist aber auf
+360 000 Pixel begrenzt, damit ein Bild schnell bleibt; der Browser skaliert
+es weich hoch. Während des Drehens wird mit 3×3-Pixelblöcken gerendert, beim Ziehen eines
 Reglers zusätzlich auf dem groben Gitter; nach dem Loslassen folgt das volle Bild.

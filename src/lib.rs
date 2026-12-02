@@ -116,6 +116,13 @@ impl Viewer {
         }
     }
 
+    /// Change the framebuffer size (e.g. when the browser window changes).
+    pub fn resize(&mut self, width: usize, height: usize) {
+        self.width = width.max(1);
+        self.height = height.max(1);
+        self.fb = vec![0; self.width * self.height * 4];
+    }
+
     /// Switch H2 model and reset distance and zeta to its optimised values.
     pub fn set_model(&mut self, model: Model) {
         self.params.model = model;
@@ -391,6 +398,12 @@ pub extern "C" fn mol_init(width: u32, height: u32) {
     *VIEWER.lock().unwrap() = Some(Viewer::new(width as usize, height as usize));
 }
 
+/// Resize the framebuffer; the next `mol_render` uses the new size.
+#[no_mangle]
+pub extern "C" fn mol_resize(width: u32, height: u32) {
+    with(|v| v.resize(width as usize, height as usize));
+}
+
 /// Index into MOLECULES: 0 H2, 1 H2O, 2 NH3, 3 CH4, 4 C2H4, 5 H2CO, 6 C6H6
 #[no_mangle]
 pub extern "C" fn mol_set_molecule(index: u32) {
@@ -608,6 +621,27 @@ mod tests {
         let homo = v.orbital_label(v.occupied_count() - 1);
         assert_eq!(homo.0, Species::Pi);
         assert!(v.orbital_count() > 16);
+    }
+
+    #[test]
+    fn resize_and_non_square_frames() {
+        let mut v = Viewer::new(64, 64);
+        for (w, h) in [(120, 40), (40, 120), (1, 1)] {
+            v.resize(w, h);
+            let fb = v.render(2);
+            assert_eq!(fb.len(), w * h * 4);
+            assert!(fb.chunks(4).all(|p| p[3] == 255));
+        }
+        // The molecule stays in view in portrait and landscape
+        for (w, h) in [(160, 60), (60, 160)] {
+            v.resize(w, h);
+            let lit = v
+                .render(1)
+                .chunks(4)
+                .filter(|p| p[0] as u32 + p[1] as u32 + p[2] as u32 > 150)
+                .count();
+            assert!(lit > w * h / 20, "{w}x{h}: {lit}");
+        }
     }
 
     #[test]

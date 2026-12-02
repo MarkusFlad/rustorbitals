@@ -188,7 +188,14 @@ pub fn render(
     let to_light = norm(add(add(mul(fwd, -1.0), mul(up, 0.8)), mul(right, -0.5)));
     let half_vec = norm(add(to_light, mul(fwd, -1.0)));
     let tan_half = (0.35f32).tan(); // ~40 degree vertical field of view
+                                    // The field of view applies to the shorter side, so the molecule fits
+                                    // in portrait (phone) and landscape windows alike
     let aspect = width as f32 / height as f32;
+    let (fov_x, fov_y) = if aspect >= 1.0 {
+        (tan_half * aspect, tan_half)
+    } else {
+        (tan_half, tan_half / aspect)
+    };
     // Coarser steps for previews; the linear refinement keeps shells smooth
     let step = vol.spacing * if block > 1 { 2.0 } else { 1.25 };
 
@@ -196,10 +203,7 @@ pub fn render(
         for px in (0..width).step_by(block) {
             let cx = (px as f32 + 0.5 * block as f32) / width as f32 * 2.0 - 1.0;
             let cy = 1.0 - (py as f32 + 0.5 * block as f32) / height as f32 * 2.0;
-            let dir = norm(add(
-                fwd,
-                add(mul(right, cx * tan_half * aspect), mul(up, cy * tan_half)),
-            ));
+            let dir = norm(add(fwd, add(mul(right, cx * fov_x), mul(up, cy * fov_y))));
 
             // Background: dark vertical gradient
             let g = 0.5 + 0.5 * cy;

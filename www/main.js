@@ -2,7 +2,10 @@
 // forward input. All physics, quantum chemistry and rendering live in Rust.
 "use strict";
 
-const W = 480, H = 480;
+// Render resolution follows the canvas size, capped so a frame stays fast
+// on large or high-DPI screens; the browser scales the image up smoothly.
+const MAX_PIXELS = 360000;
+let W = 480, H = 480;
 const BOHR_IN_ANGSTROM = 0.529177;
 const $ = (id) => document.getElementById(id);
 const SPECIES = ["a₁", "b₁", "b₂", "σg", "σu*", "σ", "π", ""];
@@ -19,7 +22,8 @@ async function loadWasm(url) {
 
 loadWasm("rustorbitals.wasm").then((instance) => {
   const x = instance.exports;
-  const ctx = $("view").getContext("2d");
+  const canvas = $("view");
+  const ctx = canvas.getContext("2d");
   x.mol_init(W, H);
   let molecule = 0; // index: 0 H2, 1 H2O, 2 NH3, 3 CH4, 4 C2H4, 5 H2CO, 6 C6H6
 
@@ -39,6 +43,23 @@ loadWasm("rustorbitals.wasm").then((instance) => {
     clearTimeout(idleTimer);
     idleTimer = setTimeout(() => blit(1), 180);
   }
+
+  // --- follow the size of the view area
+  function fitCanvas() {
+    const rect = $("stage").getBoundingClientRect();
+    if (rect.width < 1 || rect.height < 1) return;
+    const dpr = window.devicePixelRatio || 1;
+    const scale = Math.min(dpr, Math.sqrt(MAX_PIXELS / (rect.width * rect.height)));
+    const w = Math.max(1, Math.round(rect.width * scale));
+    const h = Math.max(1, Math.round(rect.height * scale));
+    if (w === W && h === H) return;
+    W = w; H = h;
+    canvas.width = W;
+    canvas.height = H;
+    x.mol_resize(W, H);
+    redraw();
+  }
+  new ResizeObserver(fitCanvas).observe($("stage"));
 
   // --- info panel and dynamic controls
   const swatch = (c) => `<span style="background:${c}"></span>`;
@@ -153,7 +174,6 @@ loadWasm("rustorbitals.wasm").then((instance) => {
   slider("angle", x.mol_set_angle);
 
   // --- pointer input: one pointer rotates, two pointers pinch-zoom
-  const canvas = $("view");
   const pointers = new Map();
   let pinchDist = 0;
   const spread = () => {
@@ -188,6 +208,7 @@ loadWasm("rustorbitals.wasm").then((instance) => {
     redraw();
   }, { passive: false });
 
+  fitCanvas();
   syncControls();
   blit(1);
 }).catch((err) => {
