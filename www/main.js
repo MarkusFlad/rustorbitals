@@ -35,13 +35,25 @@ loadWasm("rustorbitals.wasm").then((instance) => {
     const pixels = new Uint8ClampedArray(x.memory.buffer, ptr, W * H * 4);
     ctx.putImageData(new ImageData(pixels, W, H), 0, 0);
   }
+  // Pixel block size while interacting (3 = 1/3 resolution ... 1 = full);
+  // remembered per browser where storage is available
+  let dragBlock = 3;
+  try { dragBlock = +(localStorage.getItem("rustorbitals.dragBlock") || 3); } catch {}
+  if (![1, 2, 3].includes(dragBlock)) dragBlock = 3;
+  $("drag-quality").value = dragBlock;
+  $("drag-quality").onchange = (e) => {
+    dragBlock = +e.target.value;
+    try { localStorage.setItem("rustorbitals.dragBlock", dragBlock); } catch {}
+  };
+
   function redraw() {
     if (!frameQueued) {
       frameQueued = true;
-      requestAnimationFrame(() => { frameQueued = false; blit(3); });
+      requestAnimationFrame(() => { frameQueued = false; blit(dragBlock); });
     }
     clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => blit(1), 180);
+    // The full frame after interaction is only needed for reduced previews
+    if (dragBlock > 1) idleTimer = setTimeout(() => blit(1), 180);
   }
 
   // --- follow the size of the view area

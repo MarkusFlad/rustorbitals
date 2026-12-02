@@ -136,5 +136,7 @@ Die Ansicht passt sich der Fenstergröße an: Auf breiten Bildschirmen stehen
 die Regler neben dem Bild, auf schmalen darunter. Die Renderauflösung folgt
 der Größe des Bildbereichs (auch auf High-DPI-Displays), ist aber auf
 360 000 Pixel begrenzt, damit ein Bild schnell bleibt; der Browser skaliert
-es weich hoch. Während des Drehens wird mit 3×3-Pixelblöcken gerendert, beim Ziehen eines
+es weich hoch. Während des Drehens wird je nach Einstellung „While rotating“
+mit 3×3-Pixelblöcken (Standard), 2×2-Blöcken oder in voller Auflösung gerendert
+(die Wahl merkt sich der Browser), beim Ziehen eines
 Reglers zusätzlich auf dem groben Gitter; nach dem Loslassen folgt das volle Bild.
