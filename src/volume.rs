@@ -10,6 +10,10 @@
 //! which the compiler turns into SIMD instructions where available.
 
 use crate::lanes::{F4, LANES};
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)]
+use crate::math::FloatExt;
+use alloc::{vec, vec::Vec};
 
 /// A scalar field evaluated at four points `(xs[i], y, z)` at once,
 /// positions in bohr.
@@ -61,6 +65,28 @@ pub const MAX_POINTS: f32 = 1.6e6;
 /// Upper limit for the total number of grid points in draft mode.
 pub const MAX_POINTS_DRAFT: f32 = 0.3e6;
 
+/// Resolution limits of a sampling grid.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GridLimits {
+    /// Grid points across 2 * [`MARGIN`] (sets the finest spacing)
+    pub points_across: usize,
+    /// Upper limit for the total number of points (coarser for large molecules)
+    pub max_points: f32,
+}
+
+impl GridLimits {
+    /// Full quality in the browser and natively.
+    pub const FULL: GridLimits = GridLimits {
+        points_across: GRID_N,
+        max_points: MAX_POINTS,
+    };
+    /// Coarse grid while a slider is dragged.
+    pub const DRAFT: GridLimits = GridLimits {
+        points_across: GRID_N_DRAFT,
+        max_points: MAX_POINTS_DRAFT,
+    };
+}
+
 /// Geometry of a sampling grid: point counts, origin and spacing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Grid {
@@ -80,14 +106,9 @@ impl Grid {
     /// # Arguments
     /// * `lo`, `hi` – lower and upper corner of the bounding box of all
     ///   nuclei in bohr.
-    /// * `draft` – coarse grid for quick feedback ([`GRID_N_DRAFT`],
-    ///   [`MAX_POINTS_DRAFT`]) instead of full quality.
-    pub fn new(lo: [f32; 3], hi: [f32; 3], draft: bool) -> Self {
-        let (grid_n, max_points) = if draft {
-            (GRID_N_DRAFT, MAX_POINTS_DRAFT)
-        } else {
-            (GRID_N, MAX_POINTS)
-        };
+    /// * `limits` – resolution, e.g. [`GridLimits::FULL`] or [`GridLimits::DRAFT`].
+    pub fn new(lo: [f32; 3], hi: [f32; 3], limits: GridLimits) -> Self {
+        let (grid_n, max_points) = (limits.points_across.max(2), limits.max_points);
         let box_volume: f32 = (0..3).map(|a| hi[a] - lo[a] + 2.0 * MARGIN).product();
         let h = (2.0 * MARGIN / (grid_n - 1) as f32).max((box_volume / max_points).cbrt());
         let mut n = [0usize; 3];
@@ -188,9 +209,9 @@ impl Volume {
     /// # Arguments
     /// * `field` – four-lane scalar field to sample.
     /// * `lo`, `hi` – bounding box of the nuclei in bohr.
-    /// * `draft` – use the coarse draft grid.
-    pub fn build(field: Field4, lo: [f32; 3], hi: [f32; 3], draft: bool) -> Self {
-        let grid = Grid::new(lo, hi, draft);
+    /// * `limits` – resolution of the grid.
+    pub fn build(field: Field4, lo: [f32; 3], hi: [f32; 3], limits: GridLimits) -> Self {
+        let grid = Grid::new(lo, hi, limits);
         let mut data = Vec::with_capacity(grid.len());
         grid.fill_layers(field, 0, grid.n[2], &mut data);
         Volume::from_data(&grid, data)
@@ -350,8 +371,8 @@ mod tests {
         let field = crate::lanes::per_lane(|p: [f32; 3]| {
             (-(p[0] * p[0] + 2.0 * p[1] * p[1] + 0.5 * p[2] * p[2])).exp() - 0.1 * p[0]
         });
-        let grid = Grid::new([-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], true);
-        let whole = Volume::build(&field, [-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], true);
+        let grid = Grid::new([-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], GridLimits::DRAFT);
+        let whole = Volume::build(&field, [-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], GridLimits::DRAFT);
         let mut pieces = Vec::new();
         let nz = grid.n[2];
         for (k0, k1) in [(0, 7), (7, 8), (8, nz / 2), (nz / 2, nz + 5)] {

@@ -287,8 +287,25 @@ compileWasm(wasmFile).then(async (module) => {
     sel.value = x.mol_orbital();
   }
 
+  // Element names for the legend of the nuclei (colours come from Rust)
+  const ELEMENTS = { 1: ["H", "hydrogen"], 5: ["B", "boron"], 6: ["C", "carbon"],
+                     7: ["N", "nitrogen"], 8: ["O", "oxygen"], 16: ["S", "sulfur"] };
+  function showAtomLegend() {
+    const counts = new Map();
+    for (let i = 0; i < x.mol_atom_count(); i++) {
+      const z = x.mol_atom_z(i);
+      counts.set(z, (counts.get(z) || 0) + 1);
+    }
+    $("atoms").innerHTML = [...counts.keys()].sort((a, b) => a - b).map((z) => {
+      const [sym, name] = ELEMENTS[z] || [`Z=${z}`, ""];
+      const color = "#" + x.mol_element_color(z).toString(16).padStart(6, "0");
+      return `<span style="background:${color};border-radius:50%"></span>${sym} ${name} ×${counts.get(z)}`;
+    }).join("");
+  }
+
   function syncControls() {
     const mode = +$("mode").value;
+    showAtomLegend();
     document.querySelectorAll(".h2-only").forEach((e) => e.classList.toggle("hidden", molecule !== 0));
     document.querySelectorAll(".h2o-only").forEach((e) => e.classList.toggle("hidden", molecule !== 1));
     document.querySelectorAll(".orbital-only").forEach((e) => e.classList.toggle("hidden", mode !== 2));

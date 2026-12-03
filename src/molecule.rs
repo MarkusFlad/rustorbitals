@@ -5,7 +5,11 @@
 use crate::eri::{EriJob, Shell};
 use crate::gaussian::{overlap, Basis, P3};
 use crate::lanes::{gauss4, F4, LANES};
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)]
+use crate::math::FloatExt;
 use crate::scf::{nuclear_repulsion, one_electron, scf, Mat, Nucleus, ScfResult};
+use alloc::{vec, vec::Vec};
 
 /// Bohr per ångström (conversion factor for geometries given in Å).
 pub const ANGSTROM: f64 = 1.0 / 0.529177;

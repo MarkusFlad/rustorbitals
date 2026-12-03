@@ -5,7 +5,11 @@
 //! independent, so [`render`] can draw any band of rows; several instances
 //! (Web Workers in the browser) can share a frame without threads here.
 
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)]
+use crate::math::FloatExt;
 use crate::volume::{Mode, Volume};
+use alloc::{vec, vec::Vec};
 
 type V3 = [f32; 3];
 
@@ -181,7 +185,7 @@ fn ray_box(o: V3, d: V3, min: V3, max: V3) -> Option<(f32, f32)> {
         let mut ta = (min[a] - o[a]) * inv;
         let mut tb = (max[a] - o[a]) * inv;
         if ta > tb {
-            std::mem::swap(&mut ta, &mut tb);
+            core::mem::swap(&mut ta, &mut tb);
         }
         t0 = t0.max(ta);
         t1 = t1.min(tb);
@@ -210,6 +214,8 @@ fn ray_sphere(o: V3, d: V3, c: V3, r: f32) -> Option<f32> {
 ///   for fast previews while dragging; also uses coarser ray steps).
 /// * `rows` – half-open range of rows to draw; the start is rounded down to
 ///   a multiple of `block` so bands from several calls fit together.
+/// * `pixel_aspect` – height of a pixel divided by its width on the screen
+///   (1 for square pixels; 1.2 for VGA mode 13h on a 4:3 monitor).
 #[allow(clippy::too_many_arguments)]
 pub fn render(
     vol: &Volume,
@@ -221,6 +227,7 @@ pub fn render(
     height: usize,
     block: usize,
     rows: (usize, usize),
+    pixel_aspect: f32,
 ) {
     let block = block.max(1);
     let y0 = rows.0 / block * block;
@@ -231,7 +238,7 @@ pub fn render(
     // ~40 degree field of view on the shorter side, so the molecule fits in
     // portrait (phone) and landscape windows alike
     let tan_half = (0.35f32).tan();
-    let aspect = width as f32 / height as f32;
+    let aspect = width as f32 / (height as f32 * pixel_aspect);
     let (fov_x, fov_y) = if aspect >= 1.0 {
         (tan_half * aspect, tan_half)
     } else {

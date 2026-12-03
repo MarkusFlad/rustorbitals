@@ -3,6 +3,10 @@
 
 use crate::eri::{EriJob, Shell};
 use crate::gaussian::{kinetic, nuclear, overlap, Basis, P3};
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)]
+use crate::math::FloatExt;
+use alloc::{vec, vec::Vec};
 
 /// Square matrix, row-major.
 #[derive(Clone, Debug)]

@@ -1,0 +1,171 @@
+# rustorbitals für DOS
+
+Die DOS-Version zeigt dieselben 16 Moleküle mit denselben drei Feldern wie die
+Webanwendung – berechnet von derselben Rust-Bibliothek, nur ohne `std`, im
+32-Bit-Protected-Mode und im VGA-Modus 13h (320×200 Pixel, 256 Farben).
+
+## Bedienung
+
+```
+ORBITALS          interaktiv
+ORBITALS /D       Demonstration: H₂, H₂O, Cyclopropan, Ethen, dann zurück nach DOS
+ORBITALS /?       Hilfe
+SET ORBITALS=D    dasselbe wie /D
+```
+
+| Taste            | Wirkung                                        |
+|------------------|------------------------------------------------|
+| Pfeiltasten      | drehen                                         |
+| `+` `-`          | zoomen                                         |
+| Bild↓ / Bild↑    | nächstes / vorheriges Molekül                  |
+| `M`              | Dichte → Differenzdichte → Orbital             |
+| `O` / `P`        | nächstes / vorheriges Orbital                  |
+| `R`              | Ansicht zurücksetzen                           |
+| `H`              | Hilfe ein/aus                                  |
+| `Esc`            | beenden                                        |
+
+Oben stehen Molekül, Feld, Orbitalname, Orbitalenergie und HOMO/LUMO bzw.
+während der Rechnung ein Fortschrittsbalken; unten die Legende mit Farbe,
+Symbol und Namen der Elemente. Beim Beenden gibt das Programm für jedes
+berechnete Molekül die Hartree-Fock-Energie und die Zahl der Iterationen aus.
+
+Voraussetzungen: Pentium oder neuer (der Code ist für den
+Pentium-Befehlssatz übersetzt, x87-FPU), VGA, mindestens 6 MB Extended Memory
+(mit HIMEM.SYS oder ohne), DOS im Real Mode – also ohne EMM386, QEMM oder
+Windows-DOS-Box. In DOSBox: `dosbox -conf dosbox.conf` im entpackten Ordner.
+
+## Aufbau
+
+```
+ORBITALS.COM  (stub.asm, 16 Bit)
+  ├─ lädt ORBITALS.BIN ins Extended Memory (XMS oder INT 15h)
+  ├─ nimmt sich so viel Extended Memory wie möglich (bis 60 MB)
+  ├─ VGA-Modus 13h, GDT mit flachen 4-GB-Segmenten ab der Ladeadresse
+  └─ springt in den Protected Mode ──┐
+                                     ▼
+ORBITALS.BIN  (32 Bit, flaches Image)
+  ├─ entry.asm   IDT, Interrupt-Controller auf 20h–2Fh, Timer-IRQ, Exceptions
+  ├─ rt.asm      memcpy, memset, …, Platzhalter für Unwinding-Symbole
+  └─ liborbitals_dos.a   (Rust, i586, core + alloc)
+       ├─ dos.rs       Boot-Info, Heap-Start, Palette, Tastatur, Timer, VGA-Kopie
+       ├─ app.rs       Hauptschleife, Tasten, Overlay, Demonstration
+       ├─ screen.rs    6×7×6-Farbwürfel, Bayer-Dithering, Text (5×7-Font)
+       ├─ heap.rs      First-Fit-Allocator mit Zusammenfassen freier Blöcke
+       └─ rustorbitals (default-features = false)
+```
+
+Der Loader und `entry.asm` stammen aus der DOS-Version des Rustrackers;
+entfernt wurden Sound Blaster, DMA-Puffer, MOD-Datei, Benchmark und Watchdog.
+Der Font (`font.rs`) ist ebenfalls von dort übernommen.
+
+### Die Bibliothek ohne `std`
+
+`rustorbitals` hat ein Feature `std` (Standard). Ohne es ist die Crate
+`no_std` und nutzt nur `core` und `alloc` (`Vec`). Was fehlt, sind die
+Gleitkommafunktionen von `std` – `sqrt`, `exp`, `sin`, `cos`, `powf`, `cbrt`,
+`round` … Sie liefert `src/math.rs` als Trait `FloatExt`, mit denselben Namen
+wie die `std`-Methoden, sodass der übrige Code unverändert bleibt: Mit `std`
+gewinnen die eingebauten Methoden, ohne `std` wird der Trait importiert. Die
+Genauigkeit liegt nahe an `std` (Test: `exp`, `ln` < 10⁻¹⁵ relativ), die
+Energien stimmen auf alle angezeigten Stellen mit der Webversion überein.
+Die FFI-Funktionen für WebAssembly und der Mehrkern-Code der Tests hängen am
+Feature `std` und fehlen unter DOS.
+
+Die Bibliothek wird als `rlib` gebaut; das WebAssembly-Modul entsteht mit
+`cargo rustc --crate-type cdylib` (siehe `build.sh`). Stünde `cdylib` fest in
+`Cargo.toml`, würde Cargo sie auch für die DOS-Crate als dynamische Bibliothek
+linken wollen – ohne `std` geht das nicht.
+
+### Vom Pentium-Code zum DOS-Programm
+
+Rust bringt für `i586-unknown-linux-gnu` vorkompilierte `core`- und
+`alloc`-Bibliotheken mit; genutzt wird aus Linux aber nichts: Die DOS-Crate
+ist `no_std`, hat eigenen Allocator und Panic-Handler und wird als statische
+Bibliothek gebaut. `ld.lld` linkt sie mit den beiden Assemblerdateien zu
+einem flachen Binärimage ab Adresse 0 (`link.ld`): Header, Code, Daten, dann
+`.bss`, 1 MB Stack und dahinter bis zum Ende des Speicherblocks der Heap.
+
+Zwei Besonderheiten der vorkompilierten Bibliotheken:
+
+- Sie sind für `panic=unwind` übersetzt und verweisen auf
+  `rust_eh_personality` und `_Unwind_Resume`. Mit `panic=abort` werden diese
+  nie aufgerufen; `rt.asm` stellt Platzhalter bereit, die notfalls mit Code 4
+  beenden.
+- Sie sind positionsunabhängig übersetzt und greifen über eine GOT auf Daten
+  zu. Das Linkerskript legt `.got` zu den Daten; weil das Image an Adresse 0
+  gelinkt und über die Segmentbasis verschoben wird, stimmen die Einträge
+  ohne Relokation.
+
+Physische Adressen erreicht der Rust-Code als `p − Basis`: Die Segmente sind
+4 GB groß, der Überlauf landet richtig – so auch der VGA-Speicher bei A0000h,
+der unterhalb des Images liegt.
+
+### Hauptschleife
+
+Die Schleife in `app.rs` ist von der Hardware getrennt (Trait `Platform`:
+Taste abfragen, Timer-Ticks, Bild ausgeben, warten). In jeder Runde:
+
+1. Tasten verarbeiten.
+2. Hartree-Fock in Häppchen von 8000 Integralschritten rechnen
+   (`Viewer::compute_step`); vorher werden schon die Atome gezeichnet.
+3. Das Gitter in Paketen von zwei Schichten aufbauen; eine Taste, die das
+   Feld ändert, bricht ab.
+4. Nach einer Taste sofort ein grobes Bild mit 3×3-Pixelblöcken.
+5. Ist ~⅓ s keine Taste gekommen, das volle Bild in Streifen von 20 Zeilen;
+   zwischen den Streifen werden Tasten abgefragt.
+6. Ist alles fertig, wartet die CPU mit `hlt` auf den nächsten Timer-Tick.
+
+Das Gitter ist gröber als im Browser: 48 Punkte über den Bildausschnitt,
+höchstens 120 000 Punkte. Weil die VGA-Pixel im Modus 13h nicht quadratisch
+sind (320×200 auf 4:3), rechnet der Renderer mit einem Pixelseitenverhältnis
+von 1,2 (`Viewer::pixel_aspect`), damit die Moleküle nicht gestaucht wirken.
+
+### Farben
+
+Der Renderer liefert RGBA. Die Palette ist ein Farbwürfel mit 6 Stufen Rot,
+7 Stufen Grün und 6 Stufen Blau (252 Farben; Grün bekommt eine Stufe mehr,
+weil das Auge dort am empfindlichsten ist). Auch die Farben der Schrift und
+der Leisten stammen aus dem Würfel. Jeder Pixel wird mit einer 4×4-Bayer-Matrix gerastert, damit
+die weichen Übergänge der transparenten Isoflächen nicht in Stufen zerfallen.
+Ein Test prüft, dass die mittlere Farbe einer gerasterten Fläche der
+Originalfarbe entspricht.
+
+## Bauen
+
+```sh
+rustup target add i586-unknown-linux-gnu    # einmalig
+sudo apt install nasm lld gcc-multilib      # gcc-multilib nur für den Selbsttest
+dos/build.sh selftest                       # dos/out/ORBITALS.COM, ORBITALS.BIN, selftest
+dos/package.sh /tmp/site                    # orbitals-dos.zip
+```
+
+`dos/.cargo/config.toml` setzt `-C target-cpu=pentium` und
+`-C relocation-model=static`.
+
+## Tests
+
+- **Unit-Tests** der DOS-Crate auf dem Entwicklungsrechner
+  (`cd dos && cargo test --release`): Heap mit zufälligem Belegen und
+  Freigeben, Speichermangel, Palette, Dithering, Text, Tastenlogik und ein
+  kompletter Durchlauf der Demonstration mit simulierter Plattform.
+- **Selbsttest** (`dos/selftest.c`): ein kleines C-Programm, das die
+  statische Bibliothek linkt – denselben Code wie in `ORBITALS.BIN` – und
+  statt der Hardware Speicher und leere Port-Funktionen bereitstellt. Es läuft
+  die Demonstration und zeichnet jedes Molekül in einem der drei Felder;
+  `dos/selftest_check.py` speichert die Bilder als PNG und prüft, dass jedes
+  ein Molekül zeigt. Lokal läuft er auch nativ mit 64 Bit (die Screenshots
+  oben stammen daher); in der CI mit `-m32` und der i586-Bibliothek.
+- **DOSBox** (`dos/dosbox_test.sh`): startet `ORBITALS /D` in DOSBox ohne
+  Fenster, macht alle 10 s einen Screenshot und prüft, dass am Ende „Bye!“
+  ausgegeben wurde. Noch kein harter Test in der CI, damit Eigenheiten des
+  Emulators das Deployment nicht blockieren.
+
+## Stand
+
+Dies ist die erste Version. Geprüft sind die Bibliothek ohne `std`, die
+App-Logik und die komplette Rechen- und Zeichenkette im Selbsttest. Der
+i586-Build, der Loader und der Lauf in DOSBox werden erst in der CI geprüft;
+auf echter Hardware lief das Programm noch nicht. Wie lange die
+Wellenfunktionen auf einem echten Pentium brauchen, ist noch nicht gemessen –
+die großen Moleküle (Schwefelsäure, Thiophen, Glycin) dürften dort deutlich
+länger dauern als die kleinen.

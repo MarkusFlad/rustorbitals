@@ -138,7 +138,12 @@ Bindungswinkel live verändern.
   in [docs/RAYMARCHING.md](docs/RAYMARCHING.md)
 - `src/lib.rs` – Zustand, Caching (SCF und Gitter) und FFI
 - `src/bin/preview.rs` – native Vorschau als PPM mit Zeitmessung
+- `src/math.rs` – `sqrt`, `exp`, `sin` usw. für den Build ohne `std` (DOS)
 - `www/` – `index.html`, `main.js` und `worker.js`
+- `dos/` – die DOS-Version (siehe unten und [docs/DOS.md](docs/DOS.md))
+- `tests/wasm_smoke.mjs` – Node-Test des WASM-Moduls (alle Moleküle, Energien, Bilder)
+- `tools/screenshots.py` – erzeugt die Screenshots in `docs/screenshots/`
+- `.github/workflows/ci.yml` – CI und Deployment auf GitHub Pages
 
 Die Bibliothek ist mit `#![warn(missing_docs)]` vollständig dokumentiert;
 jede öffentliche Funktion beschreibt ihre Argumente (`cargo doc --open`).
@@ -159,14 +164,11 @@ Er bietet nur Funktionen für Teilaufgaben (`Viewer::compute_layers`,
 `Viewer::render_rows`, `Viewer::export_state`/`import_state`,
 `Viewer::export_system`/`import_system`). Das funktioniert ohne
 `SharedArrayBuffer` und damit ohne besondere Server-Header auf GitHub Pages,
-und es hält den Weg zu einer DOS-Version offen, auf der man die Aufteilung
+und es hält den Weg zur DOS-Version offen, die die Aufteilung
 einfach weglässt. Ein Test (`shared_work_equals_serial`) teilt die Arbeit nativ
 mit Threads auf getrennte Viewer auf und prüft, dass das Bild Byte für Byte dem
 seriellen gleicht; der WASM-Smoke-Test prüft dasselbe mit zwei Instanzen des
 echten Moduls.
-- `tests/wasm_smoke.mjs` – Node-Test des WASM-Moduls (alle Moleküle, Energien, Bilder)
-- `tools/screenshots.py` – erzeugt die Screenshots in `docs/screenshots/`
-- `.github/workflows/ci.yml` – CI und Deployment auf GitHub Pages
 
 ## SIMD
 
@@ -174,7 +176,8 @@ Der Gitteraufbau – die Wartezeit beim Wechsel von Molekül oder Darstellung �
 wertet die Felder vier Punkte gleichzeitig aus. Der Code ist dabei
 gewöhnliches Rust über `[f32; 4]` (`src/lanes.rs`), kein handgeschriebener
 SIMD-Code: LLVM macht daraus 128-Bit-Vektorbefehle, im Browser WebAssembly
-`simd128`, nativ SSE, und unter DOS bliebe es normaler skalarer Code. Weil
+`simd128`, nativ SSE, und in der DOS-Version (Pentium) ist es normaler
+skalarer Code. Weil
 Rust Gleitkomma-Operationen weder umordnet noch zusammenfasst, rechnet jede
 Spur exakt dasselbe wie die skalare Schleife.
 
@@ -193,6 +196,33 @@ Gemessen nativ (SSE, ein Kern) wurde der Gitteraufbau 1,5- bis 3-mal
 schneller, z. B. Benzol-Dichte 529 → 235 ms; im Browser zeigt der Smoke-Test
 in der CI die Zeiten beider Module. Das Raymarching beim Drehen ist bewusst
 nicht vektorisiert (siehe [docs/RAYMARCHING.md](docs/RAYMARCHING.md)).
+
+## DOS-Version
+
+<p align="center">
+  <img src="docs/screenshots/dos_c3h6.png" width="400" alt="DOS: HOMO von Cyclopropan in VGA-Modus 13h">
+  <img src="docs/screenshots/dos_h2so4.png" width="400" alt="DOS: Elektronendichte von Schwefelsäure">
+</p>
+
+Dieselbe Bibliothek läuft auch unter DOS – im VGA-Modus 13h (320×200,
+256 Farben) im 32-Bit-Protected-Mode auf einem Pentium. Ohne das Feature
+`std` (`default-features = false`) braucht sie nur `core` und `alloc`;
+`src/math.rs` liefert dann `sqrt`, `exp`, `sin` & Co. Das Verzeichnis `dos/`
+enthält den Rest: einen Loader `ORBITALS.COM` und den Protected-Mode-Einstieg in
+Assembler (vom Rustracker übernommen und angepasst), einen Heap im
+Extended Memory, Palette mit 6×7×6-Farbwürfel und Bayer-Dithering, Tastatur
+und Timer, und die Oberfläche mit Legende samt Elementnamen. Gerechnet wird
+auf einem gröberen Gitter (48 Punkte), gezeichnet zuerst grob, dann in
+Streifen.
+
+```
+ORBITALS          interaktiv: Pfeile drehen, + − Zoom, Bild↓/Bild↑ Molekül,
+                  M Dichte/Differenz/Orbital, O P Orbital, R, H Hilfe, Esc
+ORBITALS /D       Demonstration: vier Bilder, dann zurück nach DOS
+```
+
+Fertig gebaut liegt sie als ZIP auf der Seite (`/dos/`), Details zu Aufbau,
+Bauen und Tests in [docs/DOS.md](docs/DOS.md).
 
 ## Bauen und starten
 
@@ -224,9 +254,15 @@ Request:
   Aufteilung auf zwei Instanzen gegen das serielle Bild und vergleicht die
   Bilder beider Module), Syntaxcheck von
   `main.js` und `worker.js`, Zusammenstellen der Seite
+- **DOS:** Format, Clippy und Unit-Tests der DOS-Crate, Build für
+  `i586-unknown-linux-gnu` mit `nasm` und `ld.lld`, Selbsttest ohne Hardware
+  (Demonstration und jedes Molekül muss ein Bild zeichnen), Demonstration
+  in DOSBox mit Screenshots, ZIP und Seite unter `/dos/`
 
 Bei einem Push auf den Default-Branch wird die Seite mit dem frisch gebauten
-`rustorbitals.wasm` und `rustorbitals_simd.wasm` auf GitHub Pages veröffentlicht. Die `.wasm`-Dateien werden nicht
+`rustorbitals.wasm` und `rustorbitals_simd.wasm` auf GitHub Pages veröffentlicht,
+die DOS-Version unter `/dos/` (wenn ihr Job grün ist; sonst erscheint die
+Webanwendung trotzdem). Die `.wasm`-Dateien werden nicht
 committet (`.gitignore`). Einmalig nötig: *Settings → Pages → Source:
 „GitHub Actions“*.
 

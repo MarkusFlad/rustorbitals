@@ -2,7 +2,11 @@
 //! (overlap, kinetic, nuclear attraction, electron repulsion) using the
 //! McMurchie-Davidson scheme. Sufficient for s and p functions; all in f64.
 
-use std::f64::consts::PI;
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)]
+use crate::math::FloatExt;
+use alloc::vec::Vec;
+use core::f64::consts::PI;
 
 /// Point or vector in 3D, in bohr.
 pub type P3 = [f64; 3];

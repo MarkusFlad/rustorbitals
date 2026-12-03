@@ -1,0 +1,4 @@
+# The DOS image: Pentium instruction set (x87 floating point, no MMX/SSE) and
+# absolute addresses (the loader sets segment bases, nothing is relocated).
+[target.i586-unknown-linux-gnu]
+rustflags = ["-C", "target-cpu=pentium", "-C", "relocation-model=static"]

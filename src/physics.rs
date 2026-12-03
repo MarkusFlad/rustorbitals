@@ -2,7 +2,10 @@
 //!
 //! The molecular axis is the x axis; the nuclei sit at x = -R/2 and x = +R/2.
 
-use std::f32::consts::PI;
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)]
+use crate::math::FloatExt;
+use core::f32::consts::PI;
 
 use crate::lanes::{exp4, sqrt4, F4, LANES};
 

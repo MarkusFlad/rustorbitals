@@ -3,7 +3,11 @@
 //! R table per primitive quartet shared by all Cartesian components, primitive
 //! and Schwarz screening, and a resumable job so a browser can show progress.
 
-use std::f64::consts::PI;
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)]
+use crate::math::FloatExt;
+use alloc::{vec, vec::Vec};
+use core::f64::consts::PI;
 
 use crate::gaussian::{Basis, P3};
 

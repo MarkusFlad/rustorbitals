@@ -4,12 +4,23 @@ version = "0.1.0"
 edition = "2021"
 description = "Interactive 3D electron densities and molecular orbitals of small molecules (Rust + WebAssembly, no dependencies)"
 
+# The WebAssembly module is built as a cdylib with
+#   cargo rustc --release --lib --target wasm32-unknown-unknown --crate-type cdylib
+# (see build.sh); listing cdylib here would also build it for the DOS crate,
+# which uses this library without std.
 [lib]
-crate-type = ["cdylib", "rlib"]
+crate-type = ["rlib"]
+
+[features]
+default = ["std"]
+# Without "std" the library builds with core + alloc only (DOS edition); the
+# float functions then come from src/math.rs and the FFI is left out
+std = []
 
 [[bin]]
 name = "preview"
 path = "src/bin/preview.rs"
+required-features = ["std"]
 
 [profile.release]
 opt-level = 3

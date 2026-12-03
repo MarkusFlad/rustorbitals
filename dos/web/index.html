@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rustorbitals for DOS</title>
+<style>
+  body { background: #0d1117; color: #d0d7de; font: 16px/1.5 system-ui, sans-serif; max-width: 980px; margin: 0 auto; padding: 1rem; }
+  a { color: #6cb6ff; }
+  img { width: 100%; max-width: 640px; image-rendering: pixelated; border: 1px solid #30363d; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: .8rem; }
+  .grid figure { margin: 0; }
+  figcaption { font-size: .85rem; color: #8b949e; }
+  code { background: #161b22; padding: .1rem .3rem; }
+</style>
+</head>
+<body>
+<h1>rustorbitals for DOS</h1>
+<p>Electron densities and molecular orbitals in VGA mode 13h, calculated by the same Rust code as the
+<a href="../">web version</a>, in 32-bit protected mode on a Pentium.</p>
+<p><a href="orbitals-dos.zip"><b>orbitals-dos.zip</b></a> &mdash; <code>ORBITALS.COM</code>, <code>ORBITALS.BIN</code>,
+<code>README.TXT</code> and a DOSBox configuration. In DOSBox: <code>dosbox -conf dosbox.conf</code>.</p>
+<h2>In DOSBox (demonstration, built by CI)</h2>
+<div class="grid" id="dosbox"></div>
+<h2>From the self-test (the same code, without hardware)</h2>
+<div class="grid" id="selftest"></div>
+<p><a href="dosbox-result.txt">What ORBITALS.COM printed in DOSBox</a> &middot; <a href="orbitals.map.txt">link map</a></p>
+<script>
+  // Show the pictures that the CI run produced (missing ones are skipped)
+  function add(id, src, caption) {
+    const f = document.createElement('figure');
+    const img = new Image();
+    img.src = src;
+    img.alt = caption;
+    img.onerror = () => f.remove();
+    const c = document.createElement('figcaption');
+    c.textContent = caption;
+    f.append(img, c);
+    document.getElementById(id).append(f);
+  }
+  for (let k = 1; k <= 4; k++) add('dosbox', `dosbox-${k}.png`, `after ${10 * k} s`);
+  for (const n of ['h2_density', 'h2o_orbital', 'c6h6_orbital', 'c3h6_orbital', 'glycine_orbital', 'h2so4_density',
+                   'c8h8_difference', 'co2_orbital', 'c4h4s_density'])
+    add('selftest', `shots/${n}.png`, n.replace('_', ' '));
+</script>
+</body>
+</html>

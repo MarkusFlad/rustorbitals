@@ -1,0 +1,29 @@
+[package]
+name = "orbitals-dos"
+version = "0.1.0"
+edition = "2021"
+description = "DOS edition of rustorbitals: VGA mode 13h, 32-bit protected mode (see docs/DOS.md)"
+publish = false
+
+# Built on its own (not part of a workspace with the web library)
+[workspace]
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+path = "src/lib.rs"
+# no doctests: they would build the no_std library with the test profile
+# (unwinding), which cannot link without std
+doctest = false
+
+[dependencies]
+rustorbitals = { path = "..", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+overflow-checks = false
+
+[profile.dev]
+panic = "abort"

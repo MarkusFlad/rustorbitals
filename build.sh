@@ -6,9 +6,9 @@
 # One-time setup: rustup target add wasm32-unknown-unknown
 set -e
 cd "$(dirname "$0")"
-cargo build --release --lib --target wasm32-unknown-unknown
+cargo rustc --release --lib --target wasm32-unknown-unknown --crate-type cdylib
 cp target/wasm32-unknown-unknown/release/rustorbitals.wasm www/
 RUSTFLAGS="-C target-feature=+simd128" \
-  cargo build --release --lib --target wasm32-unknown-unknown --target-dir target/simd
+  cargo rustc --release --lib --target wasm32-unknown-unknown --crate-type cdylib --target-dir target/simd
 cp target/simd/wasm32-unknown-unknown/release/rustorbitals.wasm www/rustorbitals_simd.wasm
 echo "Done. Serve the www directory, e.g.: python3 -m http.server -d www 8000"

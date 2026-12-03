@@ -56,11 +56,11 @@ jobs:
         with:
           node-version: 22
       - name: Build (cargo, wasm32-unknown-unknown)
-        run: cargo build --release --lib --target wasm32-unknown-unknown
+        run: cargo rustc --release --lib --target wasm32-unknown-unknown --crate-type cdylib
       - name: Build with SIMD (simd128)
         env:
           RUSTFLAGS: -C target-feature=+simd128
-        run: cargo build --release --lib --target wasm32-unknown-unknown --target-dir target/simd
+        run: cargo rustc --release --lib --target wasm32-unknown-unknown --crate-type cdylib --target-dir target/simd
       - name: Smoke test both builds (molecules, energies, frames, identical results)
         run: >
           node tests/wasm_smoke.mjs
@@ -83,13 +83,71 @@ jobs:
           name: site
           path: _site
 
+  # The DOS edition (dos/): the same library without std, built for i586 as a static
+  # library and linked with a protected-mode loader in assembler. Checked by the unit
+  # tests, by a 32-bit Linux harness without hardware (every molecule must draw a
+  # picture) and by the demonstration in DOSBox; packed as a ZIP with a page.
+  dos:
+    name: DOS (tests, i586 build, self-test, DOSBox)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: i586-unknown-linux-gnu
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: dos
+      - name: Tools (nasm, lld, 32-bit gcc, DOSBox, Pillow)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nasm lld gcc-multilib zip dosbox xvfb xauth imagemagick python3-pil
+      - name: Format and clippy (DOS crate)
+        working-directory: dos
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+      - name: Unit tests (heap, dithering, keys, demonstration)
+        working-directory: dos
+        run: cargo test --release --lib
+      - name: Build (ORBITALS.COM, ORBITALS.BIN, 32-bit self-test)
+        run: dos/build.sh selftest
+      - name: Self-test without hardware (demonstration and every molecule)
+        run: python3 dos/selftest_check.py dos/out/selftest dos-site/shots
+      - name: DOSBox, demonstration (dynamic core)
+        # not yet a gate: emulator quirks should not block the deployment
+        continue-on-error: true
+        run: dos/dosbox_test.sh dynamic dosbox
+      - name: Pack (ZIP, page, screenshots)
+        run: |
+          dos/package.sh dos-site
+          cp dos/web/index.html dos-site/
+          cp dos/out/dosbox-result.txt dos-site/ || true
+          cp dos/out/dosbox.log dos-site/dosbox.txt || true
+          for k in 1 2 3 4; do
+            f=dos/out/dosbox-$k.png
+            [ -f $f ] || continue
+            # cut away the X screen and the window border around the picture
+            convert $f -fuzz 4% -trim +repage -fuzz 4% -trim +repage dos-site/dosbox-$k.png || cp $f dos-site/
+          done
+          cp dos/out/orbitals.map dos-site/orbitals.map.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dos
+          path: dos-site
+
   # Publishes the web app to GitHub Pages on every push to the default branch,
-  # with the rustorbitals.wasm built in the `wasm` job.
+  # with the rustorbitals.wasm built in the `wasm` job and the DOS edition at /dos/
+  # (when its job succeeded; a failing DOS build does not hold back the web app).
   # One-time setup: Settings -> Pages -> Source: "GitHub Actions".
   pages:
     name: Deploy to GitHub Pages
-    if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    needs: [rust, wasm]
+    if: >
+      always() && github.event_name == 'push'
+      && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+      && needs.rust.result == 'success' && needs.wasm.result == 'success'
+    needs: [rust, wasm, dos]
     runs-on: ubuntu-latest
     permissions:
       pages: write
@@ -102,6 +160,12 @@ jobs:
         with:
           name: site
           path: _site
+      - name: The DOS edition at /dos/
+        if: needs.dos.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: dos
+          path: _site/dos
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site

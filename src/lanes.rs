@@ -12,6 +12,9 @@
 //! instruction for `exp`, and the library function is a call per value that
 //! blocks vectorisation (and needs a maths library that DOS does not have).
 
+#[cfg(not(feature = "std"))]
+#[allow(unused_imports)]
+use crate::math::FloatExt;
 /// Number of lanes processed together.
 pub const LANES: usize = 4;
 
@@ -27,7 +30,7 @@ pub fn splat(v: f32) -> F4 {
     [v; LANES]
 }
 
-const LOG2E: f32 = std::f32::consts::LOG2_E;
+const LOG2E: f32 = core::f32::consts::LOG2_E;
 // ln 2 split into a part with few mantissa bits and a correction, so that
 // n * LN2_HI is exact for the n that occur (Cody-Waite range reduction)
 const LN2_HI: f32 = 0.693_145_75;
