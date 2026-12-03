@@ -217,6 +217,10 @@ und Timer, und die Oberfläche mit Legende samt Elementnamen. Gerechnet wird
 auf einem gröberen Gitter (48 Punkte), gezeichnet zuerst grob, dann in
 Streifen.
 
+Auf einem echten **Pentium 133** läuft sie: CO₂ braucht dort etwa
+25 Sekunden bis zum vollständigen Bild (Hartree-Fock, Gitter und Raymarching
+zusammen). Die Palette pro Bild hat daran praktisch nichts geändert.
+
 ```
 ORBITALS          interaktiv: Pfeile drehen, + − Zoom, Bild↓/Bild↑ Molekül,
                   M Dichte/Differenz/Orbital, O P Orbital, R, H Hilfe, Esc

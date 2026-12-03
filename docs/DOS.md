@@ -183,10 +183,10 @@ dos/package.sh /tmp/site                    # orbitals-dos.zip
 
 ## Stand
 
-Dies ist die erste Version. Geprüft sind die Bibliothek ohne `std`, die
-App-Logik und die komplette Rechen- und Zeichenkette im Selbsttest. Der
-i586-Build, der Loader und der Lauf in DOSBox werden erst in der CI geprüft;
-auf echter Hardware lief das Programm noch nicht. Wie lange die
-Wellenfunktionen auf einem echten Pentium brauchen, ist noch nicht gemessen –
-die großen Moleküle (Schwefelsäure, Thiophen, Glycin) dürften dort deutlich
-länger dauern als die kleinen.
+Getestet auf einem echten Pentium 133: Das Programm läuft, CO₂ braucht etwa
+25 Sekunden bis zum vollständigen Bild (Hartree-Fock, Gitter und
+Raymarching zusammen). Die Umstellung vom Dithering auf die Palette pro Bild
+hat die Geschwindigkeit dort spürbar nicht verändert. In der CI prüfen
+zusätzlich der i586-Build, der Selbsttest und der Lauf in DOSBox jede
+Änderung. Die großen Moleküle (Schwefelsäure, Thiophen, Glycin) brauchen
+auf dem Pentium entsprechend länger; gemessen ist das noch nicht.
