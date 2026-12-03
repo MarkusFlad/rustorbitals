@@ -192,7 +192,7 @@ impl Quantizer {
             self.count[b as usize] = 0;
         }
         self.used.clear();
-        for p in rgba.chunks_exact(4) {
+        for p in rgba.as_chunks::<4>().0 {
             let b = bin(p);
             if self.count[b] == 0 {
                 self.used.push(b as u32);
@@ -287,7 +287,7 @@ impl Quantizer {
             }
         }
 
-        for (o, p) in out.iter_mut().zip(rgba.chunks_exact(4)) {
+        for (o, p) in out.iter_mut().zip(rgba.as_chunks::<4>().0) {
             *o = self.lut[bin(p)];
         }
     }
@@ -381,7 +381,7 @@ mod tests {
     fn max_error(q: &Quantizer, rgba: &[u8], out: &[u8]) -> u32 {
         let pal = q.palette();
         let mut worst = 0;
-        for (p, &o) in rgba.chunks_exact(4).zip(out) {
+        for (p, &o) in rgba.as_chunks::<4>().0.iter().zip(out) {
             for c in 0..3 {
                 let v = pal[o as usize * 3 + c] as u32 * 255 / 63;
                 worst = worst.max(v.abs_diff(p[c] as u32));

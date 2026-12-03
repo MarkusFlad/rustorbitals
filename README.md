@@ -3,6 +3,7 @@
 [![CI](https://github.com/MarkusFlad/rustorbitals/actions/workflows/ci.yml/badge.svg)](https://github.com/MarkusFlad/rustorbitals/actions/workflows/ci.yml)
 
 **▶ Live im Browser: <https://markusflad.github.io/rustorbitals/>**
+· **⬇ DOS-Version: [orbitals-dos.zip](https://markusflad.github.io/rustorbitals/dos/orbitals-dos.zip)**
 
 Interaktive 3D-Darstellung von Elektronendichte, Differenzdichte und
 Molekülorbitalen für 16 Moleküle – von H₂ und N₂ über Cyclopropan mit seinen
@@ -222,7 +223,10 @@ ORBITALS          interaktiv: Pfeile drehen, + − Zoom, Bild↓/Bild↑ Molekü
 ORBITALS /D       Demonstration: vier Bilder, dann zurück nach DOS
 ```
 
-Fertig gebaut liegt sie als ZIP auf der Seite (`/dos/`), Details zu Aufbau,
+**⬇ Download: <https://markusflad.github.io/rustorbitals/dos/orbitals-dos.zip>**
+(`ORBITALS.COM`, `ORBITALS.BIN`, `README.TXT`, DOSBox-Konfiguration; von der
+CI bei jedem Push gebaut). Die Seite <https://markusflad.github.io/rustorbitals/dos/>
+zeigt dazu die Screenshots aus DOSBox und dem Selbsttest. Details zu Aufbau,
 Bauen und Tests in [docs/DOS.md](docs/DOS.md).
 
 ## Bauen und starten
