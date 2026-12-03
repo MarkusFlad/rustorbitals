@@ -210,7 +210,8 @@ Dieselbe Bibliothek läuft auch unter DOS – im VGA-Modus 13h (320×200,
 `src/math.rs` liefert dann `sqrt`, `exp`, `sin` & Co. Das Verzeichnis `dos/`
 enthält den Rest: einen Loader `ORBITALS.COM` und den Protected-Mode-Einstieg in
 Assembler (vom Rustracker übernommen und angepasst), einen Heap im
-Extended Memory, Palette mit 6×7×6-Farbwürfel und Bayer-Dithering, Tastatur
+Extended Memory, eine für jedes Bild neu berechnete Palette (Median Cut,
+ohne Dithering), Tastatur
 und Timer, und die Oberfläche mit Legende samt Elementnamen. Gerechnet wird
 auf einem gröberen Gitter (48 Punkte), gezeichnet zuerst grob, dann in
 Streifen.

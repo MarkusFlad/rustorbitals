@@ -4,7 +4,7 @@
 
 use crate::app::{App, Key, Platform, DEMO, ORDER};
 use crate::runtime::{HEAP, LOG};
-use crate::screen::{self, H, W};
+use crate::screen::{H, W};
 use rustorbitals::volume::Mode;
 
 /// A clock that advances with every poll and no keys (or Escape once the
@@ -22,7 +22,7 @@ impl Platform for Sim {
     fn ticks(&self) -> u32 {
         self.clock
     }
-    fn present(&mut self, _screen: &[u8]) {
+    fn present(&mut self, _screen: &[u8], _palette: &[u8; 768]) {
         self.frames += 1;
     }
 }
@@ -71,7 +71,7 @@ pub unsafe extern "C" fn rust_selftest(
     crate::runtime::log(&app.log);
     let o = core::slice::from_raw_parts_mut(out, W * H + 768);
     o[..W * H].copy_from_slice(app.screen());
-    o[W * H..].copy_from_slice(&screen::palette());
+    o[W * H..].copy_from_slice(app.palette());
     sim.frames
 }
 

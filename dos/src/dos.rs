@@ -10,7 +10,7 @@ use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
 
 use crate::app::{App, Key, Platform, DEMO};
 use crate::runtime::{log, HEAP, LOG};
-use crate::screen::{self, H, W};
+use crate::screen::{H, W};
 
 extern "C" {
     fn inb(port: u32) -> u32;
@@ -80,7 +80,6 @@ pub extern "C" fn rust_main(base: u32, boot_phys: u32) -> u32 {
             return 0;
         }
 
-        set_palette();
         // Timer interrupt on (IRQ 0 at vector 20h), everything else masked
         outb(0x21, 0xFE);
         irq_enable();
@@ -89,7 +88,10 @@ pub extern "C" fn rust_main(base: u32, boot_phys: u32) -> u32 {
         if opts.demo {
             app.set_demo(&DEMO);
         }
-        let mut hw = Dos { ext: false };
+        let mut hw = Dos {
+            ext: false,
+            dac: [0xFF; 768],
+        };
         app.run(&mut hw);
 
         irq_disable();
@@ -160,15 +162,6 @@ const HELP: &[u8] = b"rustorbitals for DOS - electron densities and orbitals in 
 Keys: arrows rotate, + - zoom, PgUp PgDn molecule, M density / difference /\r\n\
 orbital, O P next / previous orbital, R reset view, H help, Esc quit.\r\n";
 
-/// The palette (6 x 7 x 6 colour cube) into the VGA DAC.
-unsafe fn set_palette() {
-    let pal = screen::palette();
-    outb(0x3C8, 0);
-    for v in pal {
-        outb(0x3C9, v as u32);
-    }
-}
-
 /// Wait for the start of the vertical retrace (so the copy does not tear).
 unsafe fn wait_retrace() {
     let mut n = 0;
@@ -185,6 +178,8 @@ unsafe fn wait_retrace() {
 struct Dos {
     /// The last byte was the E0h prefix of an extended key
     ext: bool,
+    /// What the VGA DAC holds (only changed entries are written)
+    dac: [u8; 768],
 }
 
 impl Platform for Dos {
@@ -234,9 +229,26 @@ impl Platform for Dos {
         unsafe { read_volatile(addr_of!(TICKS)) }
     }
 
-    fn present(&mut self, frame: &[u8]) {
+    fn present(&mut self, frame: &[u8], palette: &[u8; 768]) {
         unsafe {
             wait_retrace();
+            // Changed palette entries first, during the retrace
+            let mut i = 0;
+            while i < 256 {
+                if self.dac[i * 3..i * 3 + 3] != palette[i * 3..i * 3 + 3] {
+                    // a run of changed entries with one index write
+                    outb(0x3C8, i as u32);
+                    while i < 256 && self.dac[i * 3..i * 3 + 3] != palette[i * 3..i * 3 + 3] {
+                        for c in 0..3 {
+                            outb(0x3C9, palette[i * 3 + c] as u32);
+                        }
+                        i += 1;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            self.dac = *palette;
             let vram = phys(0xA0000) as *mut u32;
             let src = frame.as_ptr() as *const u32;
             for i in 0..W * H / 4 {

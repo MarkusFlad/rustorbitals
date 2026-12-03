@@ -1,12 +1,14 @@
 //! The VGA picture in mode 13h: 320 x 200 pixels, one byte per pixel, 256
-//! colours from a palette.
+//! colours from a palette of 262 144 (6 bits per channel).
 //!
-//! The palette is a fixed colour cube of 6 levels of red, 7 of green and 6 of
-//! blue (252 colours; green gets one level more because the eye is most
-//! sensitive to it). The rendered RGBA frame is mapped onto it with ordered
-//! dithering (4 x 4 Bayer matrix): each channel is rounded up or down
-//! depending on the pixel position, so smooth shading turns into a fine,
-//! even pattern instead of visible bands. Text uses the 5 x 7 font.
+//! The palette follows the picture instead of being fixed: 16 entries hold
+//! the colours of text, bands and element swatches, the other 240 are chosen
+//! for every frame by median cut over a colour histogram of the rendered RGBA
+//! frame ([`Quantizer`]). A molecule picture has few hues (background, two
+//! phase colours, the nuclei), so 240 shades of them give smooth shading
+//! without dithering. Text uses the 5 x 7 font.
+
+use alloc::vec::Vec;
 
 use crate::font;
 
@@ -15,112 +17,280 @@ pub const W: usize = 320;
 /// Screen height in pixels.
 pub const H: usize = 200;
 
-const NR: usize = 6;
-const NG: usize = 7;
-const NB: usize = 6;
-
-/// Palette index of the cube colour with the given levels.
-const fn cube(r: usize, g: usize, b: usize) -> u8 {
-    (r * NG * NB + g * NB + b) as u8
-}
-
 /// Black.
-pub const BLACK: u8 = cube(0, 0, 0);
+pub const BLACK: u8 = 0;
 /// White, for text.
-pub const WHITE: u8 = cube(NR - 1, NG - 1, NB - 1);
+pub const WHITE: u8 = 1;
 /// Grey, for less important text.
-pub const GREY: u8 = cube(3, 4, 3);
+pub const GREY: u8 = 2;
 /// Blue-grey of the status bands.
-pub const BAND: u8 = cube(0, 1, 1);
+pub const BAND: u8 = 3;
 /// Colour of the progress bar.
-pub const ACCENT: u8 = cube(2, 3, 5);
+pub const ACCENT: u8 = 4;
 
-/// 4 x 4 Bayer matrix (thresholds 0..15).
-const BAYER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+/// Elements with a fixed swatch colour, in the order of their entries.
+const ELEMENTS: [u32; 6] = [1, 5, 6, 7, 8, 16];
+/// First palette entry of the element swatches.
+const FIRST_ELEMENT: usize = 5;
+/// Entries with fixed colours (text, bands, swatches); the picture gets the rest.
+pub const FIXED: usize = 16;
+/// Entries chosen for each picture.
+pub const PICTURE_COLOURS: usize = 256 - FIXED;
 
-/// The palette as 6-bit DAC values (R, G, B for each index).
-pub fn palette() -> [u8; 768] {
-    let mut p = [0u8; 768];
-    for r in 0..NR {
-        for g in 0..NG {
-            for b in 0..NB {
-                let i = cube(r, g, b) as usize * 3;
-                p[i] = (r * 63 / (NR - 1)) as u8;
-                p[i + 1] = (g * 63 / (NG - 1)) as u8;
-                p[i + 2] = (b * 63 / (NB - 1)) as u8;
-            }
-        }
-    }
-    p
-}
-
-/// Tables that map a channel value (0..255) and a dither threshold to a
-/// level, already multiplied into the palette index.
-pub struct Dither {
-    r: [[u8; 256]; 16],
-    g: [[u8; 256]; 16],
-    b: [[u8; 256]; 16],
-}
-
-impl Dither {
-    /// Precompute the tables.
-    pub fn new() -> Self {
-        let level = |v: usize, n: usize, t: usize| -> usize {
-            // v scaled to 0..n-1, rounded up with probability = fraction
-            let x = v * (n - 1) * 16 + t * 255 + 128;
-            (x / (255 * 16)).min(n - 1)
-        };
-        let mut d = Dither {
-            r: [[0; 256]; 16],
-            g: [[0; 256]; 16],
-            b: [[0; 256]; 16],
-        };
-        for t in 0..16 {
-            for v in 0..256 {
-                d.r[t][v] = (level(v, NR, t) * NG * NB) as u8;
-                d.g[t][v] = (level(v, NG, t) * NB) as u8;
-                d.b[t][v] = level(v, NB, t) as u8;
-            }
-        }
-        d
-    }
-
-    /// Convert rows `y0..y1` of an RGBA frame into palette indices.
-    ///
-    /// # Arguments
-    /// * `rgba` – the frame, `W * H * 4` bytes.
-    /// * `out` – palette indices, `W * H` bytes.
-    /// * `y0`, `y1` – half-open range of rows.
-    pub fn convert(&self, rgba: &[u8], out: &mut [u8], y0: usize, y1: usize) {
-        for y in y0..y1.min(H) {
-            let row = &BAYER[y & 3];
-            for x in 0..W {
-                let t = row[x & 3] as usize;
-                let i = y * W + x;
-                let p = &rgba[i * 4..i * 4 + 3];
-                out[i] =
-                    self.r[t][p[0] as usize] + self.g[t][p[1] as usize] + self.b[t][p[2] as usize];
-            }
-        }
-    }
-}
-
-impl Default for Dither {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// Nearest palette colour (no dithering), for swatches.
+/// Palette entry of the legend swatch of element `z` (grey for unknown ones).
 ///
 /// # Arguments
-/// * `rgb` – colour with channels 0..1.
-pub fn nearest(rgb: [f32; 3]) -> u8 {
-    let q = |v: f32, n: usize| -> usize {
-        let x = v.clamp(0.0, 1.0) * (n - 1) as f32 + 0.5;
-        (x as usize).min(n - 1)
-    };
-    cube(q(rgb[0], NR), q(rgb[1], NG), q(rgb[2], NB))
+/// * `z` – atomic number.
+pub fn element_entry(z: u32) -> u8 {
+    match ELEMENTS.iter().position(|&e| e == z) {
+        Some(i) => (FIRST_ELEMENT + i) as u8,
+        None => GREY,
+    }
+}
+
+/// The fixed part of the palette (6-bit DAC values).
+///
+/// # Arguments
+/// * `element_rgb` – swatch colour (channels 0..1) of an atomic number.
+fn fixed_entries(pal: &mut [u8; 768], element_rgb: &dyn Fn(u32) -> [f32; 3]) {
+    let mut set = |i: usize, rgb: [u8; 3]| pal[i * 3..i * 3 + 3].copy_from_slice(&rgb);
+    set(BLACK as usize, [0, 0, 0]);
+    set(WHITE as usize, [63, 63, 63]);
+    set(GREY as usize, [42, 46, 50]);
+    set(BAND as usize, [3, 10, 13]);
+    set(ACCENT as usize, [25, 38, 63]);
+    for (i, &z) in ELEMENTS.iter().enumerate() {
+        let c = element_rgb(z);
+        let q = |v: f32| (v.clamp(0.0, 1.0) * 63.0 + 0.5) as u8;
+        set(FIRST_ELEMENT + i, [q(c[0]), q(c[1]), q(c[2])]);
+    }
+}
+
+/// Histogram bins: 6 bits per channel, the precision of the VGA DAC.
+const BINS: usize = 1 << 18;
+
+/// Bin of an RGBA pixel.
+#[inline(always)]
+fn bin(p: &[u8]) -> usize {
+    ((p[0] as usize >> 2) << 12) | ((p[1] as usize >> 2) << 6) | (p[2] as usize >> 2)
+}
+
+/// Channel `c` (0..63) of bin `b`.
+#[inline(always)]
+fn chan(b: usize, c: usize) -> u32 {
+    ((b >> (12 - 6 * c)) & 63) as u32
+}
+
+/// Adaptive palette: histogram of the frame, median cut, lookup table.
+///
+/// The histogram has one bin per DAC colour (6 bits per channel), so a
+/// colour that the picture uses often gets exactly its own entry.
+pub struct Quantizer {
+    /// Pixels per bin
+    count: Vec<u32>,
+    /// Bins that occur in the current frame
+    used: Vec<u32>,
+    /// Palette entry of each used bin
+    lut: Vec<u8>,
+    /// The palette (6-bit DAC values)
+    palette: [u8; 768],
+}
+
+/// A box of the median cut: a range of `Quantizer::used`.
+#[derive(Clone, Copy)]
+struct CutBox {
+    lo: usize,
+    hi: usize,
+    /// Channel with the largest spread
+    axis: usize,
+    /// How much splitting this box would gain
+    score: f32,
+}
+
+impl Quantizer {
+    /// An empty quantizer; the fixed entries come from `element_rgb`.
+    ///
+    /// # Arguments
+    /// * `element_rgb` – swatch colour (channels 0..1) of an atomic number.
+    pub fn new(element_rgb: &dyn Fn(u32) -> [f32; 3]) -> Self {
+        let mut palette = [0u8; 768];
+        fixed_entries(&mut palette, element_rgb);
+        Quantizer {
+            count: alloc::vec![0; BINS],
+            used: Vec::new(),
+            lut: alloc::vec![BLACK; BINS],
+            palette,
+        }
+    }
+
+    /// The current palette (6-bit DAC values, 3 bytes per entry).
+    pub fn palette(&self) -> &[u8; 768] {
+        &self.palette
+    }
+
+    /// Spread of a box: the channel with the largest weighted variance, and
+    /// the score (weighted squared error of the box along that channel,
+    /// plus its extent, so that small but distinct details such as the
+    /// nuclei are not swallowed by large areas).
+    fn make_box(&self, lo: usize, hi: usize) -> CutBox {
+        let mut n = 0f32;
+        let mut s = [0f32; 3];
+        let mut ss = [0f32; 3];
+        let mut mn = [63u32; 3];
+        let mut mx = [0u32; 3];
+        for &b in &self.used[lo..hi] {
+            let b = b as usize;
+            let w = self.count[b] as f32;
+            n += w;
+            for c in 0..3 {
+                let v = chan(b, c);
+                mn[c] = mn[c].min(v);
+                mx[c] = mx[c].max(v);
+                let v = v as f32;
+                s[c] += w * v;
+                ss[c] += w * v * v;
+            }
+        }
+        // weighted like the eye: green counts most, blue least
+        let weight = [3.0, 4.0, 2.0];
+        let mut axis = 0;
+        let mut best = -1.0;
+        let mut sse = 0.0;
+        for c in 0..3 {
+            let e = (ss[c] - s[c] * s[c] / n.max(1.0)).max(0.0) * weight[c];
+            sse += e;
+            let spread = e + (mx[c] - mn[c]) as f32 * weight[c];
+            if spread > best {
+                best = spread;
+                axis = c;
+            }
+        }
+        let extent: u32 = (0..3).map(|c| mx[c] - mn[c]).max().unwrap_or(0);
+        let score = if hi - lo < 2 || extent == 0 {
+            0.0
+        } else {
+            sse + 400.0 * extent as f32
+        };
+        CutBox {
+            lo,
+            hi,
+            axis,
+            score,
+        }
+    }
+
+    /// Choose the picture colours for an RGBA frame and convert it.
+    ///
+    /// # Arguments
+    /// * `rgba` – the rendered frame, `W * H * 4` bytes.
+    /// * `out` – receives the palette indices, `W * H` bytes.
+    /// * `refine` – map every colour to its nearest palette entry afterwards
+    ///   (slower; better at the borders between boxes).
+    pub fn convert(&mut self, rgba: &[u8], out: &mut [u8], refine: bool) {
+        // Histogram
+        for &b in &self.used {
+            self.count[b as usize] = 0;
+        }
+        self.used.clear();
+        for p in rgba.chunks_exact(4) {
+            let b = bin(p);
+            if self.count[b] == 0 {
+                self.used.push(b as u32);
+            }
+            self.count[b] += 1;
+        }
+
+        // Median cut: split the box that gains most, at its pixel median
+        let mut boxes: Vec<CutBox> = Vec::with_capacity(PICTURE_COLOURS);
+        boxes.push(self.make_box(0, self.used.len()));
+        while boxes.len() < PICTURE_COLOURS {
+            let mut pick = None;
+            let mut best = 0.0f32;
+            for (i, bx) in boxes.iter().enumerate() {
+                if bx.score > best {
+                    best = bx.score;
+                    pick = Some(i);
+                }
+            }
+            let Some(i) = pick else { break };
+            let bx = boxes[i];
+            let axis = bx.axis;
+            self.used[bx.lo..bx.hi].sort_unstable_by_key(|&b| chan(b as usize, axis));
+            let pixels: u32 = self.used[bx.lo..bx.hi]
+                .iter()
+                .map(|&b| self.count[b as usize])
+                .sum();
+            let mut acc = 0;
+            let mut cut = bx.lo + 1;
+            for k in bx.lo..bx.hi - 1 {
+                acc += self.count[self.used[k] as usize];
+                cut = k + 1;
+                if acc * 2 >= pixels {
+                    break;
+                }
+            }
+            // never cut between two bins with the same value on the axis
+            let v = |k: usize| chan(self.used[k] as usize, axis);
+            while cut < bx.hi && v(cut) == v(cut - 1) {
+                cut += 1;
+            }
+            if cut == bx.hi {
+                cut = bx.lo + 1;
+                while cut < bx.hi && v(cut) == v(cut - 1) {
+                    cut += 1;
+                }
+            }
+            boxes[i] = self.make_box(bx.lo, cut);
+            boxes.push(self.make_box(cut, bx.hi));
+        }
+
+        // Palette entries: the mean colour of each box
+        let mut colours = [[0u32; 3]; PICTURE_COLOURS];
+        for (j, bx) in boxes.iter().enumerate() {
+            let mut s = [0u64; 3];
+            let mut n = 0u64;
+            for &b in &self.used[bx.lo..bx.hi] {
+                let b = b as usize;
+                let w = self.count[b] as u64;
+                for c in 0..3 {
+                    s[c] += w * chan(b, c) as u64;
+                }
+                n += w;
+                self.lut[b] = (FIXED + j) as u8;
+            }
+            let n = n.max(1);
+            colours[j] = [
+                ((s[0] + n / 2) / n) as u32,
+                ((s[1] + n / 2) / n) as u32,
+                ((s[2] + n / 2) / n) as u32,
+            ];
+        }
+        for j in 0..PICTURE_COLOURS {
+            for c in 0..3 {
+                self.palette[(FIXED + j) * 3 + c] = colours[j][c] as u8;
+            }
+        }
+
+        if refine {
+            let n = boxes.len();
+            for &b in &self.used {
+                let b = b as usize;
+                let mut best = u32::MAX;
+                for (j, col) in colours[..n].iter().enumerate() {
+                    let d = |c: usize| chan(b, c).abs_diff(col[c]);
+                    let dist = 3 * d(0) * d(0) + 4 * d(1) * d(1) + 2 * d(2) * d(2);
+                    if dist < best {
+                        best = dist;
+                        self.lut[b] = (FIXED + j) as u8;
+                    }
+                }
+            }
+        }
+
+        for (o, p) in out.iter_mut().zip(rgba.chunks_exact(4)) {
+            *o = self.lut[bin(p)];
+        }
+    }
 }
 
 /// Fill a rectangle with one colour.
@@ -187,52 +357,87 @@ pub fn text_width(text: &[u8]) -> usize {
 mod tests {
     use super::*;
 
-    #[test]
-    fn palette_corners() {
-        let p = palette();
-        assert_eq!(&p[BLACK as usize * 3..BLACK as usize * 3 + 3], &[0, 0, 0]);
-        assert_eq!(
-            &p[WHITE as usize * 3..WHITE as usize * 3 + 3],
-            &[63, 63, 63]
-        );
-        assert_eq!(WHITE, 251);
+    fn white(z: u32) -> [f32; 3] {
+        if z == 1 {
+            [1.0, 1.0, 1.0]
+        } else {
+            [0.5, 0.5, 0.5]
+        }
+    }
+
+    fn frame(f: impl Fn(usize, usize) -> [u8; 3]) -> std::vec::Vec<u8> {
+        let mut rgba = std::vec![0u8; W * H * 4];
+        for y in 0..H {
+            for x in 0..W {
+                let i = (y * W + x) * 4;
+                rgba[i..i + 3].copy_from_slice(&f(x, y));
+                rgba[i + 3] = 255;
+            }
+        }
+        rgba
+    }
+
+    /// Largest channel error (in 8-bit units) of the converted frame.
+    fn max_error(q: &Quantizer, rgba: &[u8], out: &[u8]) -> u32 {
+        let pal = q.palette();
+        let mut worst = 0;
+        for (p, &o) in rgba.chunks_exact(4).zip(out) {
+            for c in 0..3 {
+                let v = pal[o as usize * 3 + c] as u32 * 255 / 63;
+                worst = worst.max(v.abs_diff(p[c] as u32));
+            }
+        }
+        worst
     }
 
     #[test]
-    fn dithering_preserves_average_colour() {
-        // A flat colour dithered over a 4x4 tile averages to the colour
-        let d = Dither::new();
-        let pal = palette();
-        for &(r, g, b) in &[
-            (0u8, 0u8, 0u8),
-            (255, 255, 255),
-            (200, 90, 30),
-            (17, 140, 250),
-        ] {
-            let mut rgba = std::vec![0u8; W * H * 4];
-            for px in rgba.chunks_mut(4) {
-                px.copy_from_slice(&[r, g, b, 255]);
-            }
-            let mut out = std::vec![0u8; W * H];
-            d.convert(&rgba, &mut out, 0, 4);
-            let mut sum = [0f32; 3];
-            for y in 0..4 {
-                for x in 0..4 {
-                    let i = out[y * W + x] as usize * 3;
-                    for c in 0..3 {
-                        sum[c] += pal[i + c] as f32 * 255.0 / 63.0 / 16.0;
-                    }
-                }
-            }
-            for (c, &want) in [r, g, b].iter().enumerate() {
-                assert!(
-                    (sum[c] - want as f32).abs() < 12.0,
-                    "{:?} channel {c}: {}",
-                    (r, g, b),
-                    sum[c]
-                );
-            }
-        }
+    fn fixed_entries() {
+        let q = Quantizer::new(&white);
+        let p = q.palette();
+        assert_eq!(&p[0..3], &[0, 0, 0]);
+        assert_eq!(&p[3..6], &[63, 63, 63]);
+        let h = element_entry(1) as usize * 3;
+        assert_eq!(&p[h..h + 3], &[63, 63, 63]);
+        assert_eq!(element_entry(99), GREY);
+    }
+
+    #[test]
+    fn few_colours_are_exact() {
+        // fewer colours than entries: each keeps its own entry
+        let rgba = frame(|x, y| [(x / 20 * 16) as u8, (y / 20 * 25) as u8, 77]);
+        let mut q = Quantizer::new(&white);
+        let mut out = std::vec![0u8; W * H];
+        q.convert(&rgba, &mut out, false);
+        assert!(
+            max_error(&q, &rgba, &out) <= 4,
+            "{}",
+            max_error(&q, &rgba, &out)
+        );
+        assert!(out.iter().all(|&o| o as usize >= FIXED));
+    }
+
+    #[test]
+    fn smooth_shading_without_bands() {
+        // a dark background with two shaded blobs, like a molecule picture
+        let rgba = frame(|x, y| {
+            let blob = |cx: f32, cy: f32| {
+                let d = ((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)).sqrt();
+                (1.0 - d / 60.0).max(0.0)
+            };
+            let a = blob(110.0, 100.0);
+            let b = blob(210.0, 100.0);
+            let r = 12.0 + 230.0 * a + 20.0 * b;
+            let g = 14.0 + 120.0 * a + 190.0 * b;
+            let bl = 30.0 + 40.0 * a + 200.0 * b;
+            [r as u8, g as u8, bl as u8]
+        });
+        let mut q = Quantizer::new(&white);
+        let mut out = std::vec![0u8; W * H];
+        q.convert(&rgba, &mut out, false);
+        let rough = max_error(&q, &rgba, &out);
+        q.convert(&rgba, &mut out, true);
+        let fine = max_error(&q, &rgba, &out);
+        assert!(fine <= rough && fine <= 16, "{rough} {fine}");
     }
 
     #[test]
@@ -242,6 +447,5 @@ mod tests {
         assert_eq!(end, 326);
         assert!(out.contains(&WHITE));
         assert_eq!(text_width(b"ABC"), 18);
-        assert_eq!(nearest([1.0, 1.0, 1.0]), WHITE);
     }
 }

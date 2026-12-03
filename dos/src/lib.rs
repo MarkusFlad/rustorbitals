@@ -7,13 +7,14 @@
 //! `rustorbitals` library without its `std` feature). See `docs/DOS.md`.
 //!
 //! * [`app`] – keys, main loop and screen layout (independent of hardware)
-//! * [`screen`] – palette, dithering and text in mode 13h
+//! * [`screen`] – adaptive palette (median cut) and text in mode 13h
 //! * [`heap`] – the allocator for the extended memory
 //! * `dos` – boot information, VGA, keyboard, timer (only in the DOS image)
 //! * `selftest` – entry point for the Linux test harness (`dos/selftest.c`)
 
 #![cfg_attr(not(test), no_std)]
 #![warn(missing_docs)]
+#![allow(clippy::needless_range_loop)]
 
 extern crate alloc;
 

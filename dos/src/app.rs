@@ -15,7 +15,7 @@ use rustorbitals::molecule::Species;
 use rustorbitals::volume::{GridLimits, Mode};
 use rustorbitals::{element_style, Viewer};
 
-use crate::screen::{self, Dither, ACCENT, BAND, BLACK, GREY, H, W, WHITE};
+use crate::screen::{self, Quantizer, ACCENT, BAND, BLACK, GREY, H, W, WHITE};
 
 /// What the keyboard can ask for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,11 +56,12 @@ pub trait Platform {
     fn poll_key(&mut self) -> Option<Key>;
     /// A clock counting 18.2 ticks per second (the PC timer).
     fn ticks(&self) -> u32;
-    /// Show the picture (palette indices, `W * H` bytes).
+    /// Show the picture with its palette.
     ///
     /// # Arguments
-    /// * `screen` – the picture.
-    fn present(&mut self, screen: &[u8]);
+    /// * `screen` – the picture, palette indices, `W * H` bytes.
+    /// * `palette` – 6-bit DAC values (R, G, B) of the 256 entries.
+    fn present(&mut self, screen: &[u8], palette: &[u8; 768]);
     /// Wait for something to happen (e.g. `hlt` until the next interrupt).
     fn idle(&mut self) {}
 }
@@ -175,7 +176,8 @@ pub struct App {
     /// Position in [`ORDER`]
     pos: usize,
     screen: Vec<u8>,
-    dither: Dither,
+    /// Adaptive palette of the picture
+    quant: Quantizer,
     help: bool,
     /// The nuclei were drawn for the running calculation
     atoms_shown: bool,
@@ -199,7 +201,7 @@ impl App {
             viewer,
             pos: 0,
             screen: alloc::vec![BLACK; W * H],
-            dither: Dither::new(),
+            quant: Quantizer::new(&|z| element_style(z).1),
             help: false,
             atoms_shown: false,
             full_done: false,
@@ -237,6 +239,11 @@ impl App {
         self.viewer.set_molecule(ORDER[pos]);
         self.full_done = false;
         self.atoms_shown = false;
+    }
+
+    /// The palette of the picture (6-bit DAC values).
+    pub fn palette(&self) -> &[u8; 768] {
+        self.quant.palette()
     }
 
     /// The picture as palette indices (`W * H` bytes).
@@ -389,7 +396,7 @@ impl App {
         }
         let progress = self.viewer.compute_step(STEP_BUDGET);
         self.overlay(Some(("HARTREE-FOCK", progress)));
-        p.present(&self.screen);
+        p.present(&self.screen, self.quant.palette());
         if progress >= 1.0 {
             self.full_done = false;
             self.log_result();
@@ -410,7 +417,7 @@ impl App {
             data.extend_from_slice(&self.viewer.compute_layers(k, k1));
             k = k1;
             self.overlay(Some(("GRID", k as f32 / nz as f32)));
-            p.present(&self.screen);
+            p.present(&self.screen, self.quant.palette());
             if let Some(key) = p.poll_key() {
                 self.handle(key, p.ticks());
                 if !matches!(
@@ -434,14 +441,17 @@ impl App {
 
     fn render_rows(&mut self, block: usize, y0: usize, y1: usize) {
         let fb = self.viewer.render_rows(block, y0, y1);
-        let a = y0 / block * block;
-        self.dither.convert(fb, &mut self.screen, a, y1);
+        // The palette follows the whole picture (the rows drawn so far and
+        // the preview below them); the last band of a full picture also maps
+        // every colour to its nearest entry
+        let refine = block == 1 && y1 >= H;
+        self.quant.convert(fb, &mut self.screen, refine);
     }
 
     fn draw_quick<P: Platform>(&mut self, p: &mut P) {
         self.render_rows(3, 0, H);
         self.overlay(None);
-        p.present(&self.screen);
+        p.present(&self.screen, self.quant.palette());
     }
 
     /// Full-quality picture in bands; stops early when a key arrives.
@@ -452,7 +462,7 @@ impl App {
             self.render_rows(1, y, y1);
             y = y1;
             self.overlay(None);
-            p.present(&self.screen);
+            p.present(&self.screen, self.quant.palette());
             if let Some(key) = p.poll_key() {
                 self.handle(key, p.ticks());
                 return;
@@ -529,7 +539,7 @@ impl App {
         let mut x = 2;
         for z in zs {
             let (name, sym) = element_name(z);
-            let c = screen::nearest(element_style(z).1);
+            let c = screen::element_entry(z);
             screen::fill(s, x, H - BAND_H + 2, 5, 5, c);
             x += 7;
             x = screen::text(s, x, H - BAND_H + 1, sym, WHITE);
@@ -608,7 +618,7 @@ mod tests {
         fn ticks(&self) -> u32 {
             self.clock
         }
-        fn present(&mut self, _screen: &[u8]) {
+        fn present(&mut self, _screen: &[u8], _palette: &[u8; 768]) {
             self.frames += 1;
         }
     }

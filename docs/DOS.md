@@ -49,7 +49,7 @@ ORBITALS.BIN  (32 Bit, flaches Image)
   └─ liborbitals_dos.a   (Rust, i586, core + alloc)
        ├─ dos.rs       Boot-Info, Heap-Start, Palette, Tastatur, Timer, VGA-Kopie
        ├─ app.rs       Hauptschleife, Tasten, Overlay, Demonstration
-       ├─ screen.rs    6×7×6-Farbwürfel, Bayer-Dithering, Text (5×7-Font)
+       ├─ screen.rs    Palette pro Bild (Median Cut), Text (5×7-Font)
        ├─ heap.rs      First-Fit-Allocator mit Zusammenfassen freier Blöcke
        └─ rustorbitals (default-features = false)
 ```
@@ -122,13 +122,33 @@ von 1,2 (`Viewer::pixel_aspect`), damit die Moleküle nicht gestaucht wirken.
 
 ### Farben
 
-Der Renderer liefert RGBA. Die Palette ist ein Farbwürfel mit 6 Stufen Rot,
-7 Stufen Grün und 6 Stufen Blau (252 Farben; Grün bekommt eine Stufe mehr,
-weil das Auge dort am empfindlichsten ist). Auch die Farben der Schrift und
-der Leisten stammen aus dem Würfel. Jeder Pixel wird mit einer 4×4-Bayer-Matrix gerastert, damit
-die weichen Übergänge der transparenten Isoflächen nicht in Stufen zerfallen.
-Ein Test prüft, dass die mittlere Farbe einer gerasterten Fläche der
-Originalfarbe entspricht.
+Der Renderer liefert RGBA mit 8 Bit pro Kanal, der VGA-DAC kann 6 Bit pro
+Kanal und zeigt 256 Farben gleichzeitig. Statt eines festen Farbwürfels mit
+Dithering (die erste Version) folgt die Palette dem Bild, ähnlich wie beim
+Rustracker (`screen::Quantizer`):
+
+- 16 Einträge sind fest: Schwarz, Weiß, Grau, die Farbe der Leisten, der
+  Fortschrittsbalken und die Farbfelder der sechs Elemente in der Legende.
+- Die übrigen 240 Einträge werden für jedes Bild berechnet. Ein Histogramm
+  zählt die Farben des Bildes mit 6 Bit pro Kanal – genau der Genauigkeit
+  des DACs, eine häufige Farbe bekommt also exakt ihren eigenen Eintrag.
+- **Median Cut:** Alle vorkommenden Farben bilden zunächst eine Box. Geteilt
+  wird jeweils die Box, die am meisten gewinnt – gewichteter quadratischer
+  Fehler plus Ausdehnung, damit kleine, aber farblich deutlich andere
+  Details wie die Atomkerne nicht in großen Flächen untergehen –, und zwar
+  am Pixel-Median entlang des Kanals mit der größten Streuung (Grün zählt
+  am meisten, Blau am wenigsten). Jede der 240 Boxen wird ein Eintrag mit
+  dem Mittelwert ihrer Farben.
+- Beim letzten Streifen eines vollen Bildes wird jede Farbe zusätzlich dem
+  nächstgelegenen Eintrag zugeordnet statt nur ihrer Box.
+
+Ein Molekülbild hat nur wenige Farbtöne (Hintergrund, die beiden
+Phasenfarben, Kerne), deshalb reichen 240 Abstufungen für weiche
+Übergänge. Während das volle Bild in Streifen entsteht, wird die Palette
+nach jedem Streifen über das ganze Bild neu berechnet; geänderte Einträge
+schreibt `dos.rs` im vertikalen Rücklauf in den DAC, unmittelbar vor dem
+Kopieren des Bildes. Im Selbsttest kostet das kaum Zeit (7,9 statt 7,7 s für
+alle Bilder); das Raymarching bleibt der weit größte Teil.
 
 ## Bauen
 
@@ -146,7 +166,8 @@ dos/package.sh /tmp/site                    # orbitals-dos.zip
 
 - **Unit-Tests** der DOS-Crate auf dem Entwicklungsrechner
   (`cd dos && cargo test --release`): Heap mit zufälligem Belegen und
-  Freigeben, Speichermangel, Palette, Dithering, Text, Tastenlogik und ein
+  Freigeben, Speichermangel, Palette (feste Einträge, wenige Farben exakt,
+  weiche Verläufe mit kleinem Fehler), Text, Tastenlogik und ein
   kompletter Durchlauf der Demonstration mit simulierter Plattform.
 - **Selbsttest** (`dos/selftest.c`): ein kleines C-Programm, das die
   statische Bibliothek linkt – denselben Code wie in `ORBITALS.BIN` – und
